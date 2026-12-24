@@ -42,6 +42,7 @@
     "tts_provider": "windows",
     "tts_enabled": true,
     "dictation_enabled": true,
+    "input_device_id": "",
     "voice_name": "",
     "rate": 0,
     "speed": 1.0,

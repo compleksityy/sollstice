@@ -7,7 +7,9 @@
 //! show live transcription. When the helper is idle it consumes no CPU.
 //!
 //! Commands written to the helper's stdin:
-//! `START <max_secs> <silence_ms> <min_confidence>`, `STOP`, `CANCEL`, `QUIT`.
+//! `START <max_secs> <silence_ms> <min_confidence> [device_id]`, `STOP`, `CANCEL`,
+//! `QUIT`. When a device ID is present the helper records from that Windows
+//! microphone and falls back to the Windows default if it is unavailable.
 //! The helper writes JSON lines: ready, partial, final, empty, error, idle.
 
 use serde_json::{json, Value};
@@ -175,6 +177,8 @@ impl SttManager {
     }
 
     /// Start a new local utterance. Spawns the warm helper on first use.
+    /// `device_id` is a saved microphone endpoint ID; empty follows the Windows
+    /// default, and a missing device falls back to the default in the helper.
     pub async fn start(
         &self,
         app: &AppHandle,
@@ -182,6 +186,7 @@ impl SttManager {
         max_seconds: u32,
         silence_ms: u32,
         min_confidence: f32,
+        device_id: &str,
     ) -> Result<(), String> {
         {
             let mut guard = self.inner.lock().await;
@@ -190,12 +195,7 @@ impl SttManager {
                 *guard = Some(proc);
             }
         }
-        let command = format!(
-            "START {} {} {}",
-            max_seconds.clamp(4, 60),
-            silence_ms.clamp(300, 3000),
-            min_confidence.clamp(0.0, 0.95)
-        );
+        let command = start_command(max_seconds, silence_ms, min_confidence, device_id);
         let result = self.send(&command).await;
         if result.is_err() {
             // Stale handle: drop it and retry once with a fresh helper.
@@ -227,6 +227,28 @@ impl SttManager {
     }
 }
 
+/// Build the line-protocol START command. The optional device ID is cleaned
+/// so a saved value can never inject a second command or break the line.
+fn start_command(
+    max_seconds: u32,
+    silence_ms: u32,
+    min_confidence: f32,
+    device_id: &str,
+) -> String {
+    let base = format!(
+        "START {} {} {}",
+        max_seconds.clamp(4, 60),
+        silence_ms.clamp(300, 3000),
+        min_confidence.clamp(0.0, 0.95)
+    );
+    let device = crate::voice::clean_device_id(device_id);
+    if device.is_empty() {
+        base
+    } else {
+        format!("{base} {device}")
+    }
+}
+
 /// Parse one JSON line from the helper. Kept as a separate helper for tests.
 pub fn parse_event_line(line: &str) -> Option<Value> {
     let trimmed = line.trim().trim_start_matches('\u{feff}');
@@ -241,6 +263,22 @@ pub fn parse_event_line(line: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_command_carries_optional_microphone() {
+        assert_eq!(start_command(15, 1200, 0.25, ""), "START 15 1200 0.25");
+        assert_eq!(
+            start_command(15, 1200, 0.25, "   \n\t "),
+            "START 15 1200 0.25"
+        );
+        let endpoint = "{0.0.1.00000000}.{65216517-bd89-4001-a6ed-0f069f1203de}";
+        assert_eq!(
+            start_command(15, 1200, 0.25, &format!("  {endpoint}\r\n")),
+            format!("START 15 1200 0.25 {endpoint}")
+        );
+        // Values are clamped the same way with or without a microphone.
+        assert_eq!(start_command(1, 50, 2.0, "{dev}"), "START 4 300 0.95 {dev}");
+    }
 
     #[test]
     fn parses_helper_event_lines() {

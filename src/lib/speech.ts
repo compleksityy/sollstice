@@ -26,6 +26,8 @@ export interface WhisperCaptureHandlers {
   onNoSpeech: (reason: "silence" | "too_short" | "max") => void;
   onError: (message: string) => void;
   onState?: (state: CaptureState) => void;
+  /** A specific mic was chosen but capture fell back to the Windows default. */
+  onDeviceFallback?: () => void;
 }
 
 export interface WhisperCaptureOptions {
@@ -34,6 +36,10 @@ export interface WhisperCaptureOptions {
   maxSeconds: number;
   /** Partial transcription of the audio so far; resolves to text ("" if none). */
   transcribePartial: (wavBase64: string) => Promise<string>;
+  /** Saved Windows microphone endpoint ID; empty follows the Windows default. */
+  inputDeviceId?: string;
+  /** Friendly Windows name for that microphone, used to match browser labels. */
+  inputDeviceName?: string;
 }
 
 const TARGET_RATE = 16000;
@@ -135,19 +141,184 @@ function frameRms(frame: Float32Array, length: number): number {
   return length > 0 ? Math.sqrt(sum / length) : 0;
 }
 
-function microphoneErrorMessage(err: unknown): string {
+export function microphoneErrorMessage(err: unknown): string {
   const name = (err as { name?: string } | null)?.name ?? "";
   const raw = err instanceof Error ? err.message : String(err ?? "");
-  if (/NotAllowed|Permission|denied/i.test(`${name} ${raw}`)) {
+  const text = `${name} ${raw}`;
+  if (/NotAllowed|Permission|denied/i.test(text)) {
     return "Microphone access was denied. Allow the microphone for Sollstice in Windows Settings › Privacy & security › Microphone, then try again.";
   }
-  if (/NotFound|DevicesNotFound|Requested device not found/i.test(`${name} ${raw}`)) {
-    return "No microphone was found. Connect a microphone or headset, then try again.";
+  if (/NotFound|DevicesNotFound|Requested device not found/i.test(text)) {
+    return "No microphone was found. Connect a microphone or headset, then refresh the microphone list in Voice settings.";
   }
-  if (/NotReadable|TrackStart|Could not start audio source/i.test(`${name} ${raw}`)) {
-    return "The microphone is busy or unavailable. Close the app using it, or pick another input device in Windows sound settings.";
+  if (/Overconstrained|ConstraintNotSatisfied/i.test(text)) {
+    return "The selected microphone is not available. Sollstice will use the Windows default microphone instead.";
+  }
+  if (/NotReadable|TrackStart|Could not start audio source/i.test(text)) {
+    return "The microphone is busy or unavailable. Close the app using it, or pick another microphone in Voice settings.";
+  }
+  if (/SecurityError/i.test(text)) {
+    return "Microphone access is blocked by the system. Allow Sollstice to use the microphone in Windows Settings › Privacy & security › Microphone, then try again.";
   }
   return raw || "The microphone could not be started.";
+}
+
+function isPermissionError(err: unknown): boolean {
+  const name = (err as { name?: string } | null)?.name ?? "";
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  return /NotAllowed|Permission|denied/i.test(`${name} ${raw}`);
+}
+
+/** Saved Windows microphone selection (Core Audio endpoint ID and friendly name). */
+export interface MicrophoneSelection {
+  deviceId?: string;
+  deviceName?: string;
+}
+
+export interface OpenedMicrophone {
+  stream: MediaStream;
+  /** A specific mic was requested but the stream is the Windows default. */
+  usedDefault: boolean;
+  /** The open browser stream matches the requested microphone by label. */
+  matchedSelected: boolean;
+  /** Friendly label the browser reports for the open audio track. */
+  label: string;
+}
+
+function stopMediaStream(stream: MediaStream | null) {
+  try {
+    stream?.getTracks().forEach((track) => track.stop());
+  } catch {
+    /* ignore */
+  }
+}
+
+function normalizedLabel(label: string): string {
+  return label.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Chromium/WebView2 label decoration on Windows: virtual "Default - " and
+ * "Communications - " copies appear beside the real endpoint, and some USB
+ * devices add a " (vvvv:pppp)" VID:PID suffix. Strip both so the Core Audio
+ * friendly name can match the browser's audio-input label.
+ */
+function normalizedBrowserLabel(label: string): string {
+  return normalizedLabel(
+    label
+      .replace(/^\s*(default|communications)\s*-\s*/i, "")
+      .replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)\s*$/i, ""),
+  );
+}
+
+async function findBrowserInputId(deviceName: string): Promise<string | null> {
+  const wanted = normalizedLabel(deviceName);
+  if (!wanted || !navigator.mediaDevices?.enumerateDevices) return null;
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const matches = devices
+      .filter((device) => device.kind === "audioinput" && device.deviceId)
+      .map((device) => ({
+        deviceId: device.deviceId,
+        virtual: /^\s*(default|communications)\s*-\s*/i.test(device.label),
+        key: normalizedBrowserLabel(device.label),
+      }))
+      .filter((device) => device.key === wanted);
+    // Prefer the real endpoint over Chromium's virtual default/communications copies.
+    return (matches.find((device) => !device.virtual) ?? matches[0])?.deviceId ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function streamDeviceId(stream: MediaStream): string {
+  return stream.getAudioTracks()[0]?.getSettings().deviceId ?? "";
+}
+
+function openedMicrophone(stream: MediaStream, matchedSelected: boolean, usedDefault: boolean): OpenedMicrophone {
+  return {
+    stream,
+    matchedSelected,
+    usedDefault,
+    label: stream.getAudioTracks()[0]?.label ?? "",
+  };
+}
+
+/**
+ * Open the microphone for browser capture: Local Whisper, cloud STT and the
+ * Voice settings input test all use this helper. When Voice settings names a
+ * specific Windows microphone, its friendly name is matched against browser
+ * audio-input labels and that browser deviceId is requested. Before microphone
+ * permission is granted, browser labels are empty, so a short default stream
+ * primes permission first and the helper switches to the matching device.
+ * A missing, unplugged, unmatched or unopenable chosen mic falls back to the
+ * Windows default. Permission and no-device failures throw a clear message.
+ */
+export async function openMicrophone(
+  audio: MediaTrackConstraints,
+  selection: MicrophoneSelection = {},
+): Promise<OpenedMicrophone> {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error("Microphone recording is not available in this window.");
+  }
+  const open = (browserDeviceId?: string | null) =>
+    navigator.mediaDevices.getUserMedia({
+      audio: browserDeviceId ? { ...audio, deviceId: { exact: browserDeviceId } } : audio,
+    });
+  const wantedId = (selection.deviceId ?? "").trim();
+  const wantedName = (selection.deviceName ?? "").trim();
+  if (!wantedId) {
+    try {
+      return openedMicrophone(await open(), false, false);
+    } catch (err) {
+      throw new Error(microphoneErrorMessage(err));
+    }
+  }
+
+  // A saved mic is requested. Try its friendly name first when labels are available.
+  let browserId = wantedName ? await findBrowserInputId(wantedName) : null;
+  let exactFailed = false;
+  if (browserId) {
+    try {
+      const stream = await open(browserId);
+      return openedMicrophone(stream, true, false);
+    } catch (err) {
+      // Permission denial is a real error; other failures fall back to the default mic.
+      if (isPermissionError(err)) throw new Error(microphoneErrorMessage(err));
+      exactFailed = true;
+    }
+  }
+  if (!wantedName) {
+    // Saved endpoint is unknown or gone and has no friendly name: use the default.
+    try {
+      return openedMicrophone(await open(), false, true);
+    } catch (err) {
+      throw new Error(microphoneErrorMessage(err));
+    }
+  }
+
+  // Open the default to obtain permission and populate labels.
+  let prime: MediaStream | null = null;
+  try {
+    prime = await open();
+    const fallbackStream = prime;
+    if (exactFailed && browserId) return openedMicrophone(fallbackStream, false, true);
+    if (!browserId) browserId = await findBrowserInputId(wantedName);
+    if (!browserId) return openedMicrophone(fallbackStream, false, true);
+    if (streamDeviceId(fallbackStream) === browserId) return openedMicrophone(fallbackStream, true, false);
+    try {
+      const exact = await open(browserId);
+      stopMediaStream(fallbackStream);
+      prime = null;
+      return openedMicrophone(exact, true, false);
+    } catch (err) {
+      if (isPermissionError(err)) throw err;
+      return openedMicrophone(fallbackStream, false, true);
+    }
+  } catch (err) {
+    stopMediaStream(prime);
+    throw new Error(microphoneErrorMessage(err));
+  }
 }
 
 /**
@@ -232,13 +403,17 @@ export class WhisperCapture {
       window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!Ctor) throw new Error("Audio capture is not available in this window.");
 
-    let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
-    } catch (err) {
-      throw new Error(microphoneErrorMessage(err));
+    const opened = await openMicrophone(
+      { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      { deviceId: this.options.inputDeviceId, deviceName: this.options.inputDeviceName },
+    );
+    const stream = opened.stream;
+    if ((this.options.inputDeviceId ?? "").trim() && !opened.matchedSelected) {
+      try {
+        this.handlers.onDeviceFallback?.();
+      } catch {
+        /* fallback notice is best-effort */
+      }
     }
     this.stream = stream;
     if (this.closed) {

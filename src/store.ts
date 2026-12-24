@@ -3,11 +3,12 @@ import { call, emitEvent, errorMessage, isTauri, on } from "@/lib/api";
 import { correctBrandWords } from "@/lib/brand";
 import { plainTextForSpeech } from "@/lib/format";
 import { logEvent } from "@/lib/log";
-import { WhisperCapture } from "@/lib/speech";
+import { openMicrophone, WhisperCapture } from "@/lib/speech";
 import type {
   ActionRecord,
   ActionResult,
   AppInfo,
+  AudioInputs,
   ApprovalRequest,
   ApprovalResolvedEvent,
   ChatNotice,
@@ -57,6 +58,7 @@ import type {
   TtsFailEvent,
   TurnSavedEvent,
   TurnStartEvent,
+  VoiceSettings,
   VoiceStatus,
 } from "@/lib/types";
 
@@ -96,6 +98,9 @@ function rememberFinishedRun(runId: string) {
 // active capture belongs to the warm local recogniser or the cloud recorder.
 let captureKind: "local" | "cloud" | "whisper" | null = null;
 let cloudCancelled = false;
+// Last chosen-mic fallback that showed a toast, so repeated captures stay quiet.
+let lastMicFallbackKey = "";
+let deviceChangeBound = false;
 let sttStarting = false;
 let pendingFinish: "end" | "cancel" | null = null;
 let holdEnded = false;
@@ -125,6 +130,17 @@ let geminiPlaybackRate = 1;
 let ttsWatchdog: number | null = null;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+/** Saved mic selection plus the friendly name needed to match browser inputs. */
+function microphoneSelection(
+  voice: VoiceSettings | undefined,
+  inputs: AudioInputs | null,
+): { deviceId: string; deviceName: string } {
+  const deviceId = (voice?.input_device_id ?? "").trim();
+  if (!deviceId) return { deviceId: "", deviceName: "" };
+  const device = inputs?.devices.find((d) => d.id === deviceId);
+  return { deviceId, deviceName: device?.name ?? "" };
+}
 
 function pcmBase64ToFloat32(b64: string): Float32Array<ArrayBuffer> {
   const bin = atob(b64);
@@ -276,6 +292,7 @@ export interface AppStore {
   uiBusy: string | null;
 
   voiceStatus: VoiceStatus | null;
+  audioInputs: AudioInputs | null;
   voiceDraft: string;
   voiceError: string | null;
   isListening: boolean;
@@ -320,6 +337,7 @@ export interface AppStore {
   refreshStats: () => Promise<void>;
   refreshActions: () => Promise<void>;
   refreshVoiceStatus: () => Promise<void>;
+  refreshAudioInputs: () => Promise<void>;
   updateSettings: (next: Settings) => Promise<Settings | null>;
 
   // ---- chat ----
@@ -1365,12 +1383,39 @@ export const useStore = create<AppStore>((set, get) => {
     }
   };
 
+  /// A chosen mic could not be matched or opened for browser capture; the
+  /// capture uses the Windows default instead. Log it and tell the user once
+  /// per saved microphone.
+  const noteMicrophoneFallback = (selection: { deviceId: string; deviceName: string }) => {
+    if (!selection.deviceId) return;
+    logEvent(
+      "warn",
+      "stt",
+      "Selected microphone unavailable for browser capture; using Windows default",
+      selection.deviceName || selection.deviceId,
+    );
+    const key = `${selection.deviceId}|${selection.deviceName}`;
+    if (lastMicFallbackKey === key) return;
+    lastMicFallbackKey = key;
+    toast(
+      "The selected microphone is not available for browser capture. Sollstice is using the Windows default microphone instead.",
+      "info",
+    );
+  };
+
   /// Local Whisper capture: microphone → PCM → VAD → complete WAV → final
   /// transcription. Live previews update `sttPartial` while the speaker talks.
   const recordWhisper = async (mode: ListeningMode) => {
     captureKind = "whisper";
     whisperPendingFinish = null;
     const voice = get().settings?.voice;
+    let selection = microphoneSelection(voice, get().audioInputs);
+    if (selection.deviceId && !selection.deviceName) {
+      // The saved mic was missing at the last refresh. Refresh once so a
+      // reconnected device is used instead of falling back blindly.
+      await refreshAudioInputs();
+      selection = microphoneSelection(get().settings?.voice, get().audioInputs);
+    }
     const silenceMs = Math.max(350, voice?.vad_silence_ms ?? 1200);
     const maxSeconds = Math.max(4, voice?.vad_max_seconds ?? 30);
     let capture: WhisperCapture | null = null;
@@ -1380,6 +1425,8 @@ export const useStore = create<AppStore>((set, get) => {
           mode: mode === "hold" || mode === "toggle" || mode === "button" ? mode : "continuous",
           silenceMs,
           maxSeconds,
+          inputDeviceId: selection.deviceId,
+          inputDeviceName: selection.deviceName,
           transcribePartial: async (wav) => {
             const tr = await call<Transcript>("transcribe_whisper", { audioBase64: wav, partial: true });
             return (tr.text ?? "").trim();
@@ -1410,6 +1457,7 @@ export const useStore = create<AppStore>((set, get) => {
             if (!capture || whisperCapture !== capture) return;
             if (state === "finalizing") set({ finalizing: true });
           },
+          onDeviceFallback: () => noteMicrophoneFallback(selection),
         },
       );
     } catch (e) {
@@ -1450,13 +1498,21 @@ export const useStore = create<AppStore>((set, get) => {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
         throw new Error("Microphone recording is not available in this window. Switch to Local Windows speech or type your message.");
       }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
+      let selection = microphoneSelection(get().settings?.voice, get().audioInputs);
+      if (selection.deviceId && !selection.deviceName) {
+        await refreshAudioInputs();
+        selection = microphoneSelection(get().settings?.voice, get().audioInputs);
+      }
+      const opened = await openMicrophone(
+        { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        selection,
+      );
+      const stream = opened.stream;
       if (cloudCancelled || !get().isListening || get().listeningMode !== mode) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
+      if (selection.deviceId && !opened.matchedSelected) noteMicrophoneFallback(selection);
       mediaStream = stream;
       mediaChunks = [];
       let recorder: MediaRecorder;
@@ -1532,10 +1588,9 @@ export const useStore = create<AppStore>((set, get) => {
         cloudCancelled = false;
         return;
       }
-      let msg = errorMessage(e);
-      if (/permission|notallowed|denied/i.test(msg)) {
-        msg = "Microphone access was denied. Allow the microphone for Sollstice in Windows Settings > Privacy & security > Microphone, then try again.";
-      }
+      // openMicrophone already turns permission, missing-device and busy-device
+      // failures into clear, actionable messages.
+      const msg = errorMessage(e);
       set({ isListening: false, listeningMode: null, finalizing: false, voiceError: msg });
       if (mode === "continuous") set({ continuous: false });
       toast(msg, "error");
@@ -1993,6 +2048,22 @@ export const useStore = create<AppStore>((set, get) => {
     }
   };
 
+  const refreshAudioInputs = async (): Promise<void> => {
+    try {
+      const audioInputs = await call<AudioInputs>("list_audio_inputs");
+      set({ audioInputs });
+    } catch (e) {
+      set({
+        audioInputs: {
+          devices: [],
+          default_id: null,
+          default_name: null,
+          detail: errorMessage(e),
+        },
+      });
+    }
+  };
+
   const refreshOllama = async (url?: string) => {
     set({ loadingOllama: true });
     try {
@@ -2082,6 +2153,7 @@ export const useStore = create<AppStore>((set, get) => {
     uiBusy: null,
 
     voiceStatus: null,
+    audioInputs: null,
     voiceDraft: "",
     voiceError: null,
     isListening: false,
@@ -2116,6 +2188,12 @@ export const useStore = create<AppStore>((set, get) => {
       }
       try {
         await attachListeners();
+        if (!deviceChangeBound && navigator.mediaDevices?.addEventListener) {
+          deviceChangeBound = true;
+          navigator.mediaDevices.addEventListener("devicechange", () => {
+            void refreshAudioInputs();
+          });
+        }
         const [settings, appInfo, stats] = await Promise.all([
           call<Settings>("get_settings"),
           call<AppInfo>("get_app_info"),
@@ -2129,6 +2207,7 @@ export const useStore = create<AppStore>((set, get) => {
           refreshActions(),
           refreshMemories(),
           refreshVoiceStatus(),
+          refreshAudioInputs(),
           refreshOllama(),
         ]);
         // Sidebar: collapse by default on narrow windows so the chat has room.
@@ -2160,6 +2239,7 @@ export const useStore = create<AppStore>((set, get) => {
     refreshStats,
     refreshActions,
     refreshVoiceStatus,
+    refreshAudioInputs,
 
     updateSettings: async (next) => {
       try {

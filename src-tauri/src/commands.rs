@@ -1,9 +1,9 @@
 //! Tauri commands: the complete API the UI can call.
 
 use crate::models::{
-    ActionRecord, ActionResult, Conversation, DataStats, IslandMonitor, Memory, Message,
-    OllamaStatus, OverlayGeometry, ScreenAnalysis, ScreenCapture, ScreenObservation, SpeechAudio,
-    SttEngineStatus, Transcript, VoiceStatus,
+    ActionRecord, ActionResult, AudioInputs, Conversation, DataStats, IslandMonitor, Memory,
+    Message, OllamaStatus, OverlayGeometry, ScreenAnalysis, ScreenCapture, ScreenObservation,
+    SpeechAudio, SttEngineStatus, Transcript, VoiceStatus,
 };
 use crate::ollama;
 use crate::plugins;
@@ -1470,6 +1470,13 @@ pub async fn get_voice_status(state: State<'_, AppState>) -> Result<VoiceStatus,
     Ok(voice::status(&state.data_dir).await)
 }
 
+/// Active Windows microphones with stable endpoint IDs and the current Windows
+/// default. Returns an empty list with `detail` on other platforms or on error.
+#[tauri::command]
+pub async fn list_audio_inputs(state: State<'_, AppState>) -> Result<AudioInputs, String> {
+    Ok(voice::list_audio_inputs(&state.data_dir).await)
+}
+
 #[tauri::command]
 pub async fn synthesize_speech(
     state: State<'_, AppState>,
@@ -1484,7 +1491,13 @@ pub async fn transcribe_local(
     state: State<'_, AppState>,
     seconds: Option<u32>,
 ) -> Result<Transcript, String> {
-    voice::transcribe_local(&state.data_dir, seconds.unwrap_or(6)).await
+    let settings = state.settings();
+    voice::transcribe_local(
+        &state.data_dir,
+        seconds.unwrap_or(6),
+        &settings.voice.input_device_id,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1733,6 +1746,7 @@ pub async fn stt_start(app: AppHandle, state: State<'_, AppState>) -> Result<(),
             v.vad_max_seconds,
             v.vad_silence_ms,
             v.vad_confidence,
+            &v.input_device_id,
         )
         .await;
     if let Err(e) = &started {

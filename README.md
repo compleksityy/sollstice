@@ -35,7 +35,7 @@ Most AI assistants live in a browser tab and forget you between sessions. Sollst
 | 🧠 **Memory** | Durable facts are extracted locally after normal replies, scored for relevance, de-duplicated, and stored in SQLite with full-text search (FTS5 with a `LIKE` fallback) and categories including `instruction`. Pin, edit, or delete anything. |
 | 👁️ **Screen awareness** | On-request capture and desktop context, plus opt-in screen observation during continuous conversation. Nothing is captured in the background unless you turn on screen observation, and screenshots never go to a cloud provider. |
 | 🖱️ **Desktop agent** | Real mouse, keyboard, window, and UI Automation control with a validated task plan — every consequential action shows the exact tool and arguments in an approval dialog first. |
-| 🎙️ **Voice** | Local Whisper speech recognition (offline, full sentences with punctuation) or the Windows recogniser, with local or cloud text-to-speech. Transcripts always spell the name **Sollstice**. |
+| 🎙️ **Voice** | Local Whisper speech recognition (offline, full sentences with punctuation) or the Windows recogniser, with local or cloud text-to-speech. Pick a specific microphone in Voice settings and test its live input level; the choice applies to every voice input and falls back to the Windows default if the device disappears. Transcripts always spell the name **Sollstice**. |
 | 🔌 **Plugins & MCP** | Rust-first plugins as separate processes over JSON-RPC, and a built-in MCP client (stdio + Streamable HTTP) — all behind the same approval gate and action log. |
 
 ## Quick start
@@ -106,6 +106,15 @@ For multi-step requests the model builds a validated plan with `update_plan`, pi
 Sollstice operates the PC with the real mouse and keyboard: move, click, double-click, right-click, scroll, drag, type, and press shortcuts; open, focus, minimise, move, resize, and close windows; and find and act on controls through Windows UI Automation with a verified real click as fallback. `ui_control` supports invoke, click, double-click, right-click, set text, focus, select, toggle, expand and collapse; it refuses off-screen controls and never fills password fields. After covered actions it checks which window is in front and what changed, and the `screenshot` tool lets the agent verify its own work.
 
 <img src="assets/approval-gate.png" alt="Sollstice approval dialog showing the exact tool and arguments" width="760">
+
+</details>
+
+<details>
+<summary><strong>Voice & microphone</strong></summary>
+
+Settings → Voice shows the current microphone (or the Windows default and its friendly name) and lists every active Windows input device. Pick a microphone once and it is saved in `settings.json`; Local Whisper, cloud speech recognition, the Windows recogniser, continuous conversation and wake-word listening all use it. If the saved device is unplugged or disappears, Sollstice falls back to the Windows default, warns in Voice settings and Diagnostics, and returns to the saved microphone when it reconnects. The microphone list refreshes on Windows device changes and before a capture when the saved device's friendly name is not known yet.
+
+**Test microphone** shows a live input-level bar (dBFS) for the browser capture path used by Local Whisper and cloud STT; the Windows recogniser records directly from the selected device. Permission-denied, no-microphone, busy and unavailable errors give the fix in plain words. Speech recognition runs offline through Local Whisper by default or the lightweight Windows recogniser, with optional cloud STT; speech output uses local Windows voices, Google Gemini TTS or an OpenAI-compatible endpoint. Transcripts always spell the name **Sollstice**.
 
 </details>
 

@@ -76,6 +76,8 @@ export interface VoiceSettings {
   tts_enabled: boolean;
   /** Master switch for microphone input. Independent of text-to-speech. */
   dictation_enabled: boolean;
+  /** Windows Core Audio endpoint ID of the chosen microphone. Empty follows the Windows default; a missing device falls back to the default. */
+  input_device_id: string;
   voice_name: string;
   /** Windows SAPI rate, -10..10. */
   rate: number;
@@ -841,6 +843,22 @@ export interface VoiceStatus {
   local_tts_available: boolean;
   local_stt_available: boolean;
   voices: VoiceInfo[];
+  detail: string | null;
+}
+
+/** One active Windows microphone with its stable Core Audio endpoint ID. */
+export interface AudioInputDevice {
+  id: string;
+  name: string;
+  is_default: boolean;
+}
+
+/** Microphones available for voice input, plus the current Windows default. */
+export interface AudioInputs {
+  devices: AudioInputDevice[];
+  default_id: string | null;
+  default_name: string | null;
+  /** Why the list is empty: non-Windows platform or a helper error. */
   detail: string | null;
 }
 

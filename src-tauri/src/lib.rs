@@ -228,6 +228,7 @@ pub fn run() {
             commands::export_data_file,
             commands::clear_all_data,
             commands::get_voice_status,
+            commands::list_audio_inputs,
             commands::synthesize_speech,
             commands::transcribe_local,
             commands::transcribe_audio,

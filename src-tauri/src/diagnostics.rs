@@ -773,13 +773,56 @@ pub async fn run(app: &AppHandle, state: &AppState) -> DiagnosticsReport {
             },
             "local",
         ));
+        let inputs = voice::list_audio_inputs(&state.data_dir).await;
+        let selected_id = settings.voice.input_device_id.trim();
+        let selected = inputs.devices.iter().find(|d| d.id == selected_id);
+        let default_name = inputs
+            .default_name
+            .clone()
+            .unwrap_or_else(|| "Windows default".into());
+        let (mic_status, mic_detail, mic_fix): (&str, String, String) = if inputs.devices.is_empty()
+        {
+            (
+                "warn",
+                format!(
+                    "No active microphone was listed. {}. Connect a microphone or headset, then refresh the list in Voice settings.",
+                    inputs.detail.clone().unwrap_or_else(|| "Windows returned an empty device list".into())
+                ),
+                "Connect a microphone or headset, open Voice settings and use Refresh microphones or Test microphone.".into(),
+            )
+        } else if !selected_id.is_empty() && selected.is_none() {
+            (
+                "warn",
+                format!(
+                    "The saved microphone is not connected. Sollstice falls back to the Windows default microphone ({default_name}) for Local Whisper, cloud speech, the Windows recogniser and wake-word listening. Reconnect the saved device or choose another microphone in Voice settings."
+                ),
+                "Open Voice settings and choose a connected microphone, or select Windows default.".into(),
+            )
+        } else if let Some(device) = selected {
+            (
+                "ok",
+                format!(
+                    "Selected microphone: {}. Sollstice uses it for Local Whisper, cloud speech, the Windows recogniser and wake-word listening. Use Test microphone in Voice settings to check the live input level.",
+                    device.name
+                ),
+                "If no sound is detected: check that the microphone is not muted and that Windows Settings → Privacy & security → Microphone lets desktop apps use it.".into(),
+            )
+        } else {
+            (
+                "ok",
+                format!(
+                    "Using the Windows default microphone ({default_name}). Pick a specific microphone in Voice settings if needed; Test microphone shows the live input level."
+                ),
+                "If no sound is detected: check that the microphone is not muted and that Windows Settings → Privacy & security → Microphone lets desktop apps use it.".into(),
+            )
+        };
         checks.push(check(
             "microphone",
             "Voice",
             "Microphone and dictation",
-            "ok",
-            "The speech recogniser is available. Sollstice cannot test the microphone until you press Talk; if dictation fails, Windows or a headset may be blocking the input device.",
-            Some("If Talk does nothing: Windows Settings → Privacy & security → Microphone → let desktop apps use the microphone, and pick a default input device under Sound settings."),
+            mic_status,
+            mic_detail,
+            Some(&mic_fix),
             "local",
         ));
     } else {

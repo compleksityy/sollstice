@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   AudioLines,
@@ -26,6 +26,7 @@ import {
 import { useStore } from "@/store";
 import { call, errorMessage, on } from "@/lib/api";
 import { formatClock, prettyShortcut } from "@/lib/format";
+import { microphoneErrorMessage, openMicrophone } from "@/lib/speech";
 import type { SecretStatus, SttEngineStatus, SttInstallProgress, TtsProvider, VoiceSettings } from "@/lib/types";
 import { ActiveModelsCard } from "@/components/ActiveModels";
 import { cn } from "@/lib/utils";
@@ -110,6 +111,7 @@ const GEMINI_VOICES: { name: string; style: string }[] = [
 export function VoicePage() {
   const settings = useStore((s) => s.settings);
   const voiceStatus = useStore((s) => s.voiceStatus);
+  const audioInputs = useStore((s) => s.audioInputs);
   const voiceDraft = useStore((s) => s.voiceDraft);
   const voiceError = useStore((s) => s.voiceError);
   const isListening = useStore((s) => s.isListening);
@@ -142,6 +144,7 @@ export function VoicePage() {
   const stopSpeaking = useStore((s) => s.stopSpeaking);
   const updateSettings = useStore((s) => s.updateSettings);
   const refreshVoiceStatus = useStore((s) => s.refreshVoiceStatus);
+  const refreshAudioInputs = useStore((s) => s.refreshAudioInputs);
   const pushToast = useStore((s) => s.pushToast);
 
   const voice = settings?.voice;
@@ -177,6 +180,41 @@ export function VoicePage() {
   const [geminiBusy, setGeminiBusy] = useState(false);
   const [geminiKeyError, setGeminiKeyError] = useState<string | null>(null);
 
+  // Microphone picker and live input test (browser capture path: Local Whisper
+  // and cloud STT; the Windows recogniser records from the saved endpoint).
+  const [micTesting, setMicTesting] = useState(false);
+  const [micStarting, setMicStarting] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
+  const [micDb, setMicDb] = useState<number | null>(null);
+  const [micTestError, setMicTestError] = useState<string | null>(null);
+  const [micTestLabel, setMicTestLabel] = useState("");
+  const [micTestFallback, setMicTestFallback] = useState(false);
+  const [micRefreshing, setMicRefreshing] = useState(false);
+  const micTestToken = useRef(0);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const micCtxRef = useRef<AudioContext | null>(null);
+  const micRafRef = useRef<number | null>(null);
+
+  // Stop the animation loop, audio context and microphone tracks. Increments
+  // the token so any pending openMicrophone/AnimationFrame work is ignored.
+  const releaseMicTest = () => {
+    micTestToken.current += 1;
+    if (micRafRef.current !== null) {
+      cancelAnimationFrame(micRafRef.current);
+      micRafRef.current = null;
+    }
+    try {
+      void micCtxRef.current?.close().catch(() => {});
+    } catch {
+      /* ignore */
+    }
+    micCtxRef.current = null;
+    if (micStreamRef.current) {
+      micStreamRef.current.getTracks().forEach((t) => t.stop());
+      micStreamRef.current = null;
+    }
+  };
+
   const loadGeminiStatus = async () => {
     try {
       setGeminiStatus(await call<SecretStatus>("get_gemini_key_status"));
@@ -197,7 +235,8 @@ export function VoicePage() {
   useEffect(() => {
     void refreshVoiceStatus();
     void loadGeminiStatus();
-  }, [refreshVoiceStatus]);
+    void refreshAudioInputs();
+  }, [refreshVoiceStatus, refreshAudioInputs]);
 
   const sttProvider = voice?.stt_provider;
   const sttModelId = voice?.stt_model;
@@ -251,7 +290,111 @@ export function VoicePage() {
     voice?.gemini_style,
   ]);
 
+  const selectedMicId = (voice?.input_device_id ?? "").trim();
+  const selectedMicDevice = audioInputs?.devices.find((d) => d.id === selectedMicId) ?? null;
+  const defaultMicName = audioInputs?.default_name ?? audioInputs?.devices.find((d) => d.is_default)?.name ?? null;
+  const selectedMicUnavailable = !!selectedMicId && !!audioInputs && !selectedMicDevice;
+
+  // Stop the input test when the chosen microphone changes, when a voice
+  // capture starts (it needs the microphone), and when the page unmounts.
+  useEffect(() => {
+    releaseMicTest();
+    setMicStarting(false);
+    setMicTesting(false);
+    setMicLevel(0);
+    setMicDb(null);
+    setMicTestLabel("");
+    setMicTestFallback(false);
+    setMicTestError(null);
+  }, [voice?.input_device_id, isListening]);
+
+  useEffect(() => {
+    return () => releaseMicTest();
+  }, []);
+
   if (!settings || !voice) return null;
+
+  const stopMicTest = () => {
+    releaseMicTest();
+    setMicStarting(false);
+    setMicTesting(false);
+    setMicLevel(0);
+    setMicDb(null);
+    setMicTestLabel("");
+    setMicTestFallback(false);
+  };
+
+  const refreshMics = async () => {
+    if (micRefreshing) return;
+    setMicRefreshing(true);
+    try {
+      await refreshAudioInputs();
+    } finally {
+      setMicRefreshing(false);
+    }
+  };
+
+  const startMicTest = async () => {
+    if (micStarting) return;
+    stopMicTest();
+    const token = micTestToken.current;
+    setMicTestError(null);
+    setMicStarting(true);
+    try {
+      const opened = await openMicrophone(
+        { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        { deviceId: selectedMicId, deviceName: selectedMicDevice?.name ?? "" },
+      );
+      if (token !== micTestToken.current) {
+        opened.stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      micStreamRef.current = opened.stream;
+      const Ctor =
+        window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctor) throw new Error("Audio capture is not available in this window.");
+      const ctx = new Ctor();
+      micCtxRef.current = ctx;
+      if (ctx.state === "suspended") await ctx.resume().catch(() => {});
+      if (token !== micTestToken.current) {
+        opened.stream.getTracks().forEach((t) => t.stop());
+        void ctx.close().catch(() => {});
+        return;
+      }
+      const source = ctx.createMediaStreamSource(opened.stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0.4;
+      source.connect(analyser);
+      setMicTestLabel(opened.label || selectedMicDevice?.name || defaultMicName || "microphone");
+      setMicTestFallback(!!selectedMicId && opened.usedDefault);
+      setMicTesting(true);
+      setMicStarting(false);
+      const samples = new Float32Array(analyser.fftSize);
+      let lastPaint = 0;
+      const tick = (now: number) => {
+        if (token !== micTestToken.current) return;
+        if (now - lastPaint >= 65) {
+          lastPaint = now;
+          analyser.getFloatTimeDomainData(samples);
+          let sum = 0;
+          for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+          const rms = Math.sqrt(sum / samples.length);
+          const db = 20 * Math.log10(Math.max(rms, 1e-5));
+          setMicDb(db);
+          setMicLevel(Math.max(0, Math.min(100, ((db + 60) / 55) * 100)));
+        }
+        micRafRef.current = requestAnimationFrame(tick);
+      };
+      micRafRef.current = requestAnimationFrame(tick);
+    } catch (e) {
+      if (token !== micTestToken.current) return;
+      releaseMicTest();
+      setMicStarting(false);
+      setMicTesting(false);
+      setMicTestError(microphoneErrorMessage(e));
+    }
+  };
 
   // Read the latest settings from the store at call time so rapid edits (or a
   // slider commit right after a toggle) never overwrite each other with a
@@ -357,6 +500,24 @@ export function VoicePage() {
   };
   const voices = voiceStatus?.voices ?? [];
   const wakeWord = voice.wake_word || "hey sollstice";
+  const micSelectValue = selectedMicId
+    ? selectedMicDevice
+      ? selectedMicId
+      : audioInputs
+        ? "__unavailable__"
+        : "__loading__"
+    : "__default__";
+  const currentMicText = !audioInputs
+    ? "Checking microphones…"
+    : selectedMicId
+      ? selectedMicDevice
+        ? selectedMicDevice.name
+        : defaultMicName
+          ? `${defaultMicName} (Windows default fallback)`
+          : "Saved microphone not connected (using Windows default)"
+      : defaultMicName
+        ? `${defaultMicName} (Windows default)`
+        : "No microphone found";
 
   const holdLabel = prettyShortcut(settings.shortcuts.hold_to_talk || "Ctrl+Alt");
   const continuousLabel = prettyShortcut(settings.shortcuts.continuous_conversation || "Ctrl+Win");
@@ -869,6 +1030,162 @@ export function VoicePage() {
                       : (voiceStatus?.detail ?? "Local recognition needs Windows PowerShell 5.1 and System.Speech. Use the cloud provider on this platform, or type your message.")}
                   </p>
                 )}
+
+                {/* Microphone picker and live input test */}
+                <div className="mt-4 rounded-xl border border-border/80 bg-background/40 p-3.5">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <p className="label-mono text-[10px]">Microphone input</p>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-7"
+                      onClick={() => void refreshMics()}
+                      disabled={micRefreshing}
+                      aria-label="Refresh microphone list"
+                      title="Refresh microphone list"
+                    >
+                      {micRefreshing ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+                    </Button>
+                  </div>
+                  <p className="mb-2 text-[12px] leading-relaxed text-muted-foreground" aria-live="polite">
+                    Current microphone: <span className="font-medium text-foreground">{currentMicText}</span>
+                    {selectedMicDevice ? " · chosen for every voice input" : ""}
+                  </p>
+                  {audioInputs?.detail && (
+                    <p className="mb-2 flex items-start gap-1.5 rounded-lg border border-warning/30 bg-warning/8 px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground">
+                      <Info className="mt-0.5 size-3.5 shrink-0 text-warning" />
+                      <span>{audioInputs.detail}</span>
+                    </p>
+                  )}
+                  {audioInputs && audioInputs.devices.length === 0 && !audioInputs.detail && (
+                    <p className="mb-2 flex items-start gap-1.5 rounded-lg border border-warning/30 bg-warning/8 px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground">
+                      <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
+                      <span>No microphone was found. Connect a microphone or headset, then refresh the list.</span>
+                    </p>
+                  )}
+                  {selectedMicUnavailable && (
+                    <p className="mb-2 flex items-start gap-1.5 rounded-lg border border-warning/35 bg-warning/8 px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground">
+                      <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
+                      <span>
+                        The saved microphone is not connected. Sollstice uses the Windows default microphone
+                        {defaultMicName ? ` (${defaultMicName})` : ""} and returns to the saved one when it reconnects.
+                      </span>
+                    </p>
+                  )}
+                  <label htmlFor="voice-input-device" className="label-mono mb-1.5 block text-[10px]">
+                    Input device
+                  </label>
+                  <Select
+                    value={micSelectValue}
+                    onValueChange={(v) => {
+                      if (v === "__loading__" || v === "__unavailable__") return;
+                      stopMicTest();
+                      setMicTestError(null);
+                      void patchVoice({ input_device_id: v === "__default__" ? "" : v });
+                    }}
+                    disabled={!audioInputs}
+                  >
+                    <SelectTrigger id="voice-input-device" className="h-9 w-full text-[12.5px]" aria-label="Microphone input device">
+                      <SelectValue placeholder="Loading microphones…" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {!audioInputs ? (
+                        <SelectItem value="__loading__" disabled>
+                          Loading microphones…
+                        </SelectItem>
+                      ) : (
+                        <>
+                          <SelectItem value="__default__">
+                            {defaultMicName ? `Windows default · ${defaultMicName}` : "Windows default microphone"}
+                          </SelectItem>
+                          {selectedMicId && !selectedMicDevice && (
+                            <SelectItem value="__unavailable__" disabled>
+                              Saved microphone not connected — using Windows default
+                            </SelectItem>
+                          )}
+                          {audioInputs.devices.map((d) => (
+                            <SelectItem key={d.id} value={d.id}>
+                              {d.name}
+                              {d.is_default ? " · Windows default" : ""}
+                            </SelectItem>
+                          ))}
+                        </>
+                      )}
+                    </SelectContent>
+                  </Select>
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+                    Saved automatically. Sollstice uses this microphone for Local Whisper, cloud speech, the Windows recogniser
+                    and wake-word listening. If it disappears, Sollstice falls back to the Windows default until it returns.
+                  </p>
+
+                  <div className="mt-3 border-t border-border/60 pt-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="label-mono text-[10px]">Input test</p>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          if (micTesting || micStarting) stopMicTest();
+                          else void startMicTest();
+                        }}
+                        disabled={isListening}
+                        title={isListening ? "Stop listening before testing the microphone" : undefined}
+                        className="h-8 gap-1.5 text-xs"
+                      >
+                        {micStarting ? (
+                          <Loader2 className="size-3.5 animate-spin" />
+                        ) : micTesting ? (
+                          <Square className="size-3 fill-current" />
+                        ) : (
+                          <Mic className="size-3.5" />
+                        )}
+                        {micStarting ? "Starting…" : micTesting ? "Stop test" : "Test microphone"}
+                      </Button>
+                    </div>
+                    <div className="mt-2.5 flex items-center gap-2">
+                      <div
+                        className="h-2 flex-1 overflow-hidden rounded-full bg-secondary"
+                        role="meter"
+                        aria-label="Live microphone input level"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={micTesting ? Math.round(micLevel) : 0}
+                      >
+                        <div
+                          className={cn(
+                            "h-full rounded-full transition-[width] duration-100",
+                            micLevel >= 92 ? "bg-destructive" : micLevel >= 10 ? "bg-success" : "bg-muted-foreground/45",
+                          )}
+                          style={{ width: `${micTesting ? Math.max(2, micLevel) : 0}%` }}
+                        />
+                      </div>
+                      <span className="w-[72px] shrink-0 text-right font-mono text-[10px] text-muted-foreground">
+                        {micTesting ? (micDb !== null && micDb > -75 ? `${Math.round(micDb)} dBFS` : "silent") : "not testing"}
+                      </span>
+                    </div>
+                    {micTestError && (
+                      <p className="mt-2 rounded-lg border border-destructive/35 bg-destructive/8 px-2.5 py-2 text-[11.5px] leading-relaxed text-muted-foreground" role="alert">
+                        {micTestError}
+                      </p>
+                    )}
+                    {micTesting && !micTestError && (
+                      <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+                        Testing <span className="font-medium text-foreground">{micTestLabel || "microphone"}</span>. Speak normally; the bar
+                        should move with your voice.
+                        {micTestFallback
+                          ? " The selected microphone was not available in the browser capture path, so the Windows default is being tested."
+                          : ""}
+                      </p>
+                    )}
+                    <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+                      The test and the level bar use the browser capture path shared by Local Whisper and cloud speech recognition. The
+                      Windows recogniser records directly from the saved device instead. If permission is denied or no microphone is found,
+                      Sollstice shows the fix here.
+                    </p>
+                  </div>
+                </div>
 
                 <div className="mt-4 rounded-xl border border-border/80 bg-background/40 p-3.5">
                   <p className="label-mono mb-3 text-[10px]">Voice activity detection</p>

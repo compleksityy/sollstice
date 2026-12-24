@@ -1125,6 +1125,59 @@ One review pass found items that were fixed before closing the pass. All are sta
 - **Windows security screens.** UAC, lock and sign-in screens were not triggered; the skip path in screen capture is shared with the existing observation code and was not exercised here.
 - **Other desktop features.** The remaining runtime gaps listed in earlier passes are unchanged.
 
+## Fifteenth pass: Microphone picker and input test (2026-12-24)
+
+Added a microphone picker, current-microphone display and live input test to Settings → Voice, with a Windows Core Audio endpoint enumerator and selected-device capture in `src-tauri/scripts/voice.ps1`. The choice is wired through Local Whisper capture, cloud STT, the Windows `System.Speech` recogniser, continuous/wake-word passes and Diagnostics. Details are in [CONFIGURATION.md](CONFIGURATION.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
+
+### Automated checks
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Pass. |
+| `cargo clippy --all-targets -- -D warnings` | Pass, 0 warnings. |
+| `cargo test --lib` | 194 passed, 0 failed, 1 ignored. New unit tests cover `input_device_id` sanitising and old settings without the key, optional microphone in the STT `START` command, `transcription_args` device passing, audio-inputs JSON mapping/default handling, and the hermetic missing-Gemini-key path. |
+| `npm run typecheck` | Pass. |
+| `npm run build` | Pass. |
+| `npm run tauri:build` | Exit 0. MSI 6.45 MiB (6,758,400 bytes, `6890046ae1491c0a66a6ca7d77edcbad2d6fa186b631bfe20ec76cd606385d19`), NSIS setup 4.89 MiB (5,126,239 bytes, `bf3ff7c61552f6036921c3d1cc523baff1c653cc4bf9668f922a316ef87c9e7b`), `sollstice.exe` 16,123,392 bytes (`1a5967e7b0c2bcdec902eb5a92b9b016ca787218a1c67b89dcd7ccba118874b1`). Unsigned, as before. |
+
+### Live helper pass (PowerShell 5.1, real Windows audio endpoints)
+
+- `voice.ps1 -Mode mics` listed three active endpoints with stable IDs: `Microphone (Maono PD200W Mic USB)` (default, `{0.0.1.00000000}.{152e0c9b-cce7-4494-ae86-d310b0376703}`), `Microphone (Maono AI Microphone)` (`{0.0.1.00000000}.{65216517-bd89-4001-a6ed-0f069f1203de}`) and `Microphone (Maono Wireless Mic RX)` (`{0.0.1.00000000}.{20e2d554-4a70-4a4b-b626-59ef463d884a}`).
+- `-Mode miccheck -DeviceId <id> -Seconds 2`: the PD200W and Wireless endpoints each delivered 19 callbacks / 60,800 bytes of 16 kHz mono PCM. The AI Microphone endpoint opened, but delivered 0 callbacks / 0 bytes (device/driver quirk on this machine). One re-arm fix was needed and verified: completed `WAVEHDR` buffers must be unprepared, prepared and re-added; re-adding directly stopped callbacks after four buffers.
+- An invalid endpoint ID returned `The selected microphone is not connected.` `-Mode stt -DeviceId <valid id>` and `-DeviceId <invalid id>` both completed with `No speech was recognised` instead of a device error, showing valid-device capture and invalid-device fallback on a silent room. `-Mode stream` with `START ... <wireless id>` and `STOP` worked, and a bogus endpoint ID fell back to the default. The existing `WAV` test hook still produced final/idle events, and TTS temp WAV generation still worked.
+
+### Live desktop pass (debug build, WebView2 via DevTools protocol, real audio devices)
+
+- The Voice page showed `Current microphone: Microphone (Maono PD200W Mic USB) (Windows default)` and the Input device list: `Windows default · Microphone (Maono PD200W Mic USB)`, `Microphone (Maono PD200W Mic USB) · Windows default`, `Microphone (Maono AI Microphone)`, `Microphone (Maono Wireless Mic RX)`. The live `list_audio_inputs` command returned the three endpoints, the default ID/name and `detail: null`.
+- Selecting `Microphone (Maono Wireless Mic RX)` with real pointer input updated Current microphone to `Microphone (Maono Wireless Mic RX) · chosen for every voice input`, set `voice.input_device_id` to `{0.0.1.00000000}.{20e2d554-4a70-4a4b-b626-59ef463d884a}`, and wrote it to `%APPDATA%\dev.sollstice.app\settings.json`; the selection persisted after restarting the debug app.
+- The first Test microphone run found a label-match bug: WebView2 reports labels with Chromium decoration — `Default - Microphone (Maono PD200W Mic USB) (352f:0411)`, `Communications - Microphone (Maono PD200W Mic USB) (352f:0411)`, `Microphone (Maono PD200W Mic USB) (352f:0411)` and `Microphone (Maono Wireless Mic RX) (352f:040e)`. Exact matching missed the Wireless label and fell back to the default. Fixed in `normalizedBrowserLabel`/`findBrowserInputId`: strip the `Default - ` / `Communications - ` prefixes and `(vvvv:pppp)` VID:PID suffix, and prefer the real endpoint over the virtual copies. After rebuilding, Test microphone opened `Microphone (Maono Wireless Mic RX) (352f:040e)` with no fallback warning; the level meter rendered (`role="meter"`, dBFS label `silent` on silent microphones) and Stop test ended the test.
+- Missing-device fallback: with a saved but absent endpoint ID, Voice showed `Current microphone: Microphone (Maono PD200W Mic USB) (Windows default fallback)`, the warning `The saved microphone is not connected. Sollstice uses the Windows default microphone (Microphone (Maono PD200W Mic USB)) and returns to the saved one when it reconnects.`, and the disabled select item `Saved microphone not connected — using Windows default`. Test microphone fell back to the browser default stream and showed the fallback sentence. `transcribe_local` with that saved ID returned `No speech was recognised...` after 3.0 s instead of a device error. Diagnostics returned the `warn` check `Microphone and dictation` with the same fallback explanation and an actionable fix.
+- Final debug run log: 0 WARN and 0 ERROR lines. The user's settings were backed up before the pass and restored afterwards (original 2,766-byte file, without `input_device_id`, so the default is empty).
+
+### Release smoke pass
+
+The final release bundles were rebuilt after the post-audit fixes and `src-tauri/target/release/sollstice.exe` (16,123,392 bytes, 2026-12-24 18:29, `1a5967e7b0c2bcdec902eb5a92b9b016ca787218a1c67b89dcd7ccba118874b1`) was started with the restored settings. The bundled Voice page showed the picker and `Current microphone: Microphone (Maono PD200W Mic USB) (Windows default)`. Test microphone opened `Default - Microphone (Maono PD200W Mic USB) (352f:0411)`, displayed the meter in the testing state (`silent`, 0) and stopped cleanly. One `devicechange` listener was registered on `navigator.mediaDevices` in the running release app (checked with DevTools `getEventListeners`). Release log: 0 WARN / 0 ERROR lines (10 lines); the settings file hash did not change.
+
+### Post-audit fixes (same pass)
+
+One review pass found items fixed before closing. Code changed after the first release build, so the automated checks above were re-run (`cargo fmt`, clippy with 0 warnings, 194 tests, typecheck, build), the release bundles were rebuilt, and the final release smoke pass above ran on the new build. Per the one-audit rule no second audit was run.
+
+- **Live device list and stale-list captures.** Added a `navigator.mediaDevices` `devicechange` listener in the store that refreshes `audioInputs`; Local Whisper and cloud capture now refresh the list once before opening when the saved endpoint has no friendly name in the current list, so a reconnected saved mic is picked up; cloud capture shows its fallback notice only if the capture was not cancelled. Live: one `devicechange` listener was confirmed on `navigator.mediaDevices` in the release app (`getEventListeners`). A physical unplug/replug was not exercised, so the refresh callback and pre-capture refresh are code-only.
+- **WinMM endpoint matching.** `ResolveWaveInIndex` now accepts only an exact name or a truncated prefix of at least 24 characters, and returns unavailable on tied matches instead of silently choosing the first input. Re-ran the helper live after the change: `-Mode mics` still listed the three endpoints; `-Mode miccheck -Seconds 1` resolved PD200W (wave index 0) and Wireless (wave index 1) with 9 callbacks / 28,800 bytes each, AI Microphone (wave index 2) opened with 0 callbacks as before, and a bogus ID returned `The selected microphone is not connected.`
+- **One-shot `-Mode stt` fallback.** If `SetInputToAudioStream` throws after the selected stream opened, the helper now disposes it and calls `SetInputToDefaultAudioDevice()` (same as the streaming recogniser). This failure path was not triggered live; the valid and invalid endpoint paths were exercised earlier and unchanged.
+- **Frontend cleanup.** `VoicePage.tsx` uses one `releaseMicTest` teardown helper for effects, Stop test and error cleanup, and shows `No microphone found` instead of `Windows default (Windows default)` when no input exists. README, CONFIGURATION, ARCHITECTURE and CHANGELOG were updated for the refresh and matching behavior.
+
+### Not verified at runtime in this pass
+
+- **Speech recognition from a selected non-default microphone.** The helper `stt` and `stream` paths were exercised with valid and invalid endpoint IDs, but the room was silent: actual recognised words, continuous conversation and a wake-word phrase through a chosen microphone were not demonstrated live. The `transcribe_local` fallback and `SetInputToAudioStream` wiring were exercised, and unit tests cover the command arguments.
+- **Moving level meter.** The meter rendered and reported `silent` / 0 on idle microphones. A non-zero bar with live speech was not captured in this pass.
+- **Full Local Whisper or cloud STT request from a chosen non-default mic.** Local Whisper and cloud STT use the same `openMicrophone` helper that Test microphone exercised live, but a complete speech transcription or cloud request recorded from the chosen non-default device was not run in this pass.
+- **Permission-denied and no-microphone UI errors.** These were not triggered live (microphone permission was already granted and devices were present). Error translation is in `microphoneErrorMessage`; the helper and UI fallback paths were exercised live.
+- **Physical microphone unplug/replug.** The `devicechange` listener registration was confirmed live, but no real device was unplugged or reconnected during the pass. The refresh callback and the pre-capture list refresh when a saved device's friendly name is unknown are code-only.
+- **Fallback when `SetInputToAudioStream` throws after opening.** The new one-shot fallback branch was not triggered live.
+- **AI Microphone capture for the Windows recogniser.** The helper opens and arms this endpoint, but it delivered no audio callbacks on this machine, so recogniser capture from that device could not be tested with audio.
+- **Other runtime gaps from earlier passes.** Multiple monitors, high DPI, code signing, auto-updates and the rest of the earlier unverified items remain unverified.
+
 ## How to repeat these checks
 
 ```powershell

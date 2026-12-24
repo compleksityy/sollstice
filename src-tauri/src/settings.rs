@@ -241,6 +241,10 @@ pub struct VoiceSettings {
     pub tts_enabled: bool,
     /// Master switch for microphone input. Independent of text-to-speech.
     pub dictation_enabled: bool,
+    /// Windows Core Audio endpoint ID of the chosen microphone. Empty follows
+    /// the Windows default input. A missing device falls back to the default
+    /// without clearing this preference.
+    pub input_device_id: String,
     pub voice_name: String,
     /// Windows SAPI rate, -10..10.
     pub rate: i32,
@@ -374,6 +378,7 @@ impl Default for VoiceSettings {
             tts_provider: "windows".into(),
             tts_enabled: true,
             dictation_enabled: true,
+            input_device_id: String::new(),
             voice_name: String::new(),
             rate: 0,
             speed: 1.0,
@@ -547,6 +552,15 @@ impl Settings {
         if !["local", "windows", "openai"].contains(&self.voice.stt_provider.as_str()) {
             self.voice.stt_provider = "local".into();
         }
+        // Endpoint IDs are opaque strings; strip control characters so they
+        // stay safe for the line-based voice helper, trim and cap the length.
+        let endpoint: String = self
+            .voice
+            .input_device_id
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect();
+        self.voice.input_device_id = endpoint.trim().chars().take(256).collect();
         // Only the bundled local Whisper models are accepted here; the
         // OpenAI-compatible model name lives in `openai_stt_model`.
         if !["large-v3-turbo", "small"].contains(&self.voice.stt_model.as_str()) {
@@ -1023,6 +1037,30 @@ mod tests {
         assert_eq!(s.overlay.size, "standard");
         assert_eq!(s.overlay.auto_collapse_seconds, 3);
         assert_eq!(s.overlay.startup_view, "island");
+    }
+
+    #[test]
+    fn input_device_id_is_optional_and_sanitised() {
+        let mut s = Settings::default();
+        assert!(s.voice.input_device_id.is_empty());
+        s.voice.input_device_id =
+            "  {0.0.1.00000000}.{65216517-bd89-4001-a6ed-0f069f1203de}\n\t ".into();
+        s.sanitize();
+        assert_eq!(
+            s.voice.input_device_id,
+            "{0.0.1.00000000}.{65216517-bd89-4001-a6ed-0f069f1203de}"
+        );
+        s.voice.input_device_id = format!("  {}  ", "x".repeat(400));
+        s.sanitize();
+        assert_eq!(s.voice.input_device_id.chars().count(), 256);
+        // Old settings files without the key follow the Windows default.
+        let old: Settings = serde_json::from_str("{\"voice\":{\"auto_speak\":true}}").unwrap();
+        assert!(old.voice.input_device_id.is_empty());
+        // A saved choice survives load and sanitise.
+        let saved: Settings =
+            serde_json::from_str("{\"voice\":{\"input_device_id\":\"{0.0.1.00000000}.{abc}\"}}")
+                .unwrap();
+        assert_eq!(saved.voice.input_device_id, "{0.0.1.00000000}.{abc}");
     }
 
     #[test]
