@@ -145,7 +145,7 @@ Working examples live in [`examples/plugin-notes`](examples/plugin-notes) and [`
 
 **Settings → Mobile Access** runs an optional Rust HTTP + WebSocket server (`src-tauri/src/mobile/`) for a paired iPhone: one-time 8-digit pairing codes expire after 120 seconds and allow 10 attempts, an SVG QR code is shown, device tokens are stored only as SHA-256 hashes in `mobile.json` with 30-day inactivity expiry, and devices can be revoked. Connections bind only to Tailscale, another private network or loopback; public addresses are refused. The paired phone can use shared conversations, chat, edit and regenerate, model listing and switching, the agent with plans, approvals and stop, live JPEG screen frames of the chosen monitor, and manual mouse, keyboard, window and app control; manual clicks, drags, scrolling, typing, keys, window actions and launches cancel active AI runs. The paired iPhone is designed to keep its token in the iOS Keychain, and Mobile Access logs omit tokens, pairing codes and typed text.
 
-The **iPhone app is not published yet**: its SwiftUI project lives in the local `mobile/` folder, which is ignored by `.gitignore` and not part of this repository. It has not been compiled and no `.ipa` exists. See [docs/MOBILE.md](docs/MOBILE.md) for the API, protocol, security model and planned build steps.
+The **iPhone app source is in [`mobile/`](mobile/)**: SwiftUI views, the Xcode 16 project, XcodeGen spec, app icon, `build_ipa.sh` and the macOS workflow `.github/workflows/ios-ipa.yml`. The **iOS IPA** workflow builds an **unsigned** `.ipa` on GitHub Actions (the `Sollstice-Mobile-IPA` artifact; verified in run [51666209215](https://github.com/compleksityy/sollstice/actions/runs/51666209215)). An unsigned IPA **cannot be installed on an iPhone**. No signed IPA exists yet: signing needs an Apple Developer team, certificate and provisioning profile. See [docs/MOBILE.md](docs/MOBILE.md) for the API, protocol, security model and build/signing steps.
 
 </details>
 
@@ -174,13 +174,14 @@ flowchart LR
     CORE --> DESKTOP["Windows desktop<br/>input · UIA · capture"]
     CORE --> EXT["Plugins & MCP servers<br/>separate processes"]
     CORE --> MOBILE["Mobile Access server<br/>Tailscale · private LAN · loopback"]
-    MOBILE -. iPhone app .-> PHONE["iPhone companion<br/>in development, not in this repo"]
+    MOBILE -. iPhone app .-> PHONE["iPhone companion<br/>SwiftUI source in mobile/"]
 ```
 
 | Path | What's there |
 | --- | --- |
 | `src-tauri/` | Rust core: agent loop, tools, approval policy, memory, voice, plugins/MCP, overlay, diagnostics |
-| `src-tauri/src/mobile/` | Mobile Access HTTP + WebSocket server for the paired iPhone; the iPhone app itself is not in this repository |
+| `src-tauri/src/mobile/` | Mobile Access HTTP + WebSocket server for the paired iPhone |
+| `mobile/` | Native SwiftUI iPhone app source, Xcode 16 project, app icon and `build_ipa.sh`; CI builds an unsigned inspection `.ipa` |
 | `src/` | React 19 + TypeScript interface, including the Dynamic Island |
 | `examples/` | Example plugin and example MCP server |
 | `brand/` | Original Sollstice logo, palette, and icon assets |
@@ -191,9 +192,9 @@ Design choices and security boundaries are in [docs/ARCHITECTURE.md](docs/ARCHIT
 
 ## Project status
 
-Sollstice **v0.1** is a real desktop application, not a mockup, verified on Windows 11 with local Ollama models. `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check`, `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`, `cargo test --manifest-path src-tauri/Cargo.toml --lib` (**190 passed, 0 failed, 1 ignored**), `npm run typecheck` and `npm run build` pass. The CI workflow in `.github/workflows/ci.yml` defines the same frontend and Rust checks.
+Sollstice **v0.1** is a real desktop application, not a mockup, verified on Windows 11 with local Ollama models. `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check`, `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`, `cargo test --manifest-path src-tauri/Cargo.toml --lib` (**197 passed, 0 failed, 1 ignored**), `npm run typecheck` and `npm run build` pass. The CI workflow in `.github/workflows/ci.yml` defines the same frontend and Rust checks.
 
-The Mobile Access backend passed 119/119 live API/WebSocket checks with real Ollama, remote input and screen capture, and the Settings → Mobile Access page passed 14/14 UI checks. Release-binary smoke tests passed 22/22 API checks and 10/10 UI checks. The full verified-vs-unverified list is kept honestly in [docs/VERIFICATION.md](docs/VERIFICATION.md); the detailed per-pass status and limitation record is in its appendix.
+The Mobile Access backend passed 119/119 live API/WebSocket checks with real Ollama, remote input and screen capture, and the Settings → Mobile Access page passed 14/14 UI checks. Release-binary smoke tests passed 22/22 API checks and 10/10 UI checks. The iPhone app source compiles and archives in the **iOS IPA** GitHub Actions workflow on `macos-15` with Xcode 16.4; run [51666209215](https://github.com/compleksityy/sollstice/actions/runs/51666209215) uploaded an **unsigned** `Sollstice-1.0.0-unsigned.ipa` (SHA-256 `969719589f181d1cd1324e299cf2ff1a305e1e2e9b659b168baecebd2296b25f`), which is not installable. The full verified-vs-unverified list is kept honestly in [docs/VERIFICATION.md](docs/VERIFICATION.md); the detailed per-pass status and limitation record is in its appendix.
 
 Known limitations, briefly:
 
@@ -202,7 +203,7 @@ Known limitations, briefly:
 - **Wake word** is transcript-based, not a low-power always-on keyword model.
 - **Plugins are not sandboxed** — they run with your user rights; install only from sources you trust.
 - **Cloud AI and cloud speech** were tested against local mock endpoints, not live vendor endpoints.
-- An iPhone companion app is in development and **not yet published** in this repository; the local `mobile/` folder is ignored, while the desktop Mobile Access backend is included.
+- The iPhone companion app source is included in `mobile/`. The **iOS IPA** workflow produces an **unsigned** inspection `.ipa` only; no signed/installable `.ipa` exists yet because Apple signing credentials are not configured.
 
 ## Documentation
 

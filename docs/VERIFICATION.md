@@ -22,7 +22,46 @@ This page records what was actually run and observed for Sollstice v0.1.0, and w
 | `npm run build` | Pass. One Vite warning about a chunk larger than 500 kB (single bundle); not an error. |
 | `node -e "JSON.parse(fs.readFileSync('docs/settings.example.json'))"` | Valid JSON; includes `output_device_id` and contains no recognition-confidence setting or speech API key field. |
 
-The workflow in `.github/workflows/ci.yml` runs the same frontend and Rust checks. **It was written for this pass but has not been executed on GitHub**, so its runner setup (caching, action versions) is unverified.
+The workflow in `.github/workflows/ci.yml` runs the same frontend and Rust checks. It was written for this first pass and had not run on GitHub at that time; later pushes to `main` have run it successfully (for example run [51664040635](https://github.com/compleksityy/sollstice/actions/runs/51664040635)).
+
+## iPhone app publication and unsigned iOS CI build (2026-12-24)
+
+The native SwiftUI iPhone app (`mobile/`) and its macOS workflow (`.github/workflows/ios-ipa.yml`) were published on branch `publish-ios-ipa` and compiled on GitHub Actions. The workflow produced an **unsigned** inspection `.ipa`. No signed or installable `.ipa` exists, and no physical iPhone or simulator run happened.
+
+### Changes covered
+
+- **Published source and workflow.** `mobile/` has 27 files: 17 Swift sources, `Info.plist`, the asset catalog with a 1024×1024 RGB app icon, the Xcode 16 project and shared scheme, `project.yml`, `README.md` and `scripts/build_ipa.sh`. `.github/workflows/ios-ipa.yml` is tracked. `.gitignore` still excludes `mobile/build/`, `*.ipa`, `DerivedData/`, `xcuserdata/`, `*.xcuserstate`, `*.mobileprovision`, `*.p8`, `AuthKey_*.p8` and `mobile.json`.
+- **Workflow trigger.** Pushes that change `mobile/**` or the workflow run an unsigned proof build (`FORCE_UNSIGNED` is true on `push`); manual `workflow_dispatch` keeps the export-method, XcodeGen and signed/unsigned choices. Signed builds require all four Apple secrets.
+- **Privacy sweep.** Local device names, audio endpoint GUIDs, monitor model and USB identifiers in `docs/VERIFICATION.md` were replaced with generic labels. Rust test fixtures now use `Test-PC`, `Test iPhone`, dummy endpoint GUIDs, generic speaker names and neutral example IPs. A file/type sweep of tracked files and `mobile/` found no credentials, private keys, signing profiles or personal identifiers.
+- **Docs made current.** README, CHANGELOG, MOBILE, ARCHITECTURE, CONFIGURATION, DEPENDENCIES and `mobile/README.md` explain that the app source is published, that CI builds an unsigned `.ipa`, and that signing is still missing.
+
+### Automated checks
+
+| Command / run | Result |
+| --- | --- |
+| `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check` | Pass. |
+| `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` | Pass, 0 warnings. |
+| `cargo test --manifest-path src-tauri/Cargo.toml --lib` | Pass: 197 passed, 0 failed, 1 ignored (run after the Rust test fixture renames). |
+| `npm run typecheck` and `npm run build` | Pass. |
+| `bash -n mobile/scripts/build_ipa.sh` | Pass. |
+| Local file checks | `ios-ipa.yml` and `project.yml` parse as YAML; `Info.plist` and the shared scheme parse as XML; asset `Contents.json` files parse as JSON; `git diff --check` clean. |
+| GitHub Actions **iOS IPA**, run [51665987126](https://github.com/compleksityy/sollstice/actions/runs/51665987126) (commit `7074e3e`) | **Failed** at the Swift compile step: `Models.swift:294` conditional binding on non-optional `String`; `Sockets.swift:89` optional chaining on already-unwrapped `EventSocket`; warning `AppState.swift:684` unused result. |
+| Compile fixes (commit `7ea8c9d`) | `let s = SollsticeFormat.bytes(size)`; `self.handleSocketEnded(socket, error: error)`; `_ = await createConversationIfNeeded()`. |
+| GitHub Actions **iOS IPA**, run [51666209215](https://github.com/compleksityy/sollstice/actions/runs/51666209215) (commit `7ea8c9d`) | **Success** on `macos-15`, Xcode 16.4, 1 min 36 s. The unsigned archive step and artifact upload step passed; the successful log has no Swift compiler warnings. |
+
+### Unsigned IPA artifact (downloaded and inspected)
+
+- Artifact: **`Sollstice-Mobile-IPA`** (artifact ID `17800467281`, uploaded 2026-12-24 21:02 UTC, 14-day retention; API download 1,008,668 bytes). It contains `Sollstice-1.0.0-unsigned.ipa` and `Sollstice-1.0.0-unsigned.ipa.sha256`.
+- IPA: **1,010,103 bytes** (`986 KiB`), SHA-256 **`969719589f181d1cd1324e299cf2ff1a305e1e2e9b659b168baecebd2296b25f`**; the included `.sha256` file and a local hash match, and `unzip -t` reports no errors.
+- Contents: 8 files under `Payload/Sollstice.app`: the `Sollstice` executable (1,965,032 bytes), `Info.plist`, `PkgInfo`, `Assets.car`, two app-icon PNGs and the asset catalog. `Info.plist` reports bundle `com.sollstice.mobile`, version `1.0.0` (build `1`), minimum iOS `17.0`, executable `Sollstice`.
+- Signing status: **unsigned**. The build ran `mobile/scripts/build_ipa.sh --unsigned --clean` (`CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, `CODE_SIGN_IDENTITY=""`, `DEVELOPMENT_TEAM=""`). The archive has **zero** `_CodeSignature`, `embedded.mobileprovision`, `CodeResources` or `SC_Info` entries. It cannot be installed on an iPhone.
+- `*.ipa` and signing artefacts remain gitignored and are not committed.
+
+### Not verified and remaining blockers
+
+- **Signed/installable IPA.** No Apple Developer team ID, signing certificate, provisioning profile, registered device UDID or App Store Connect API key is configured. The signed workflow path (`xcodebuild -exportArchive`, `codesign` verification) and any App Store Connect/TestFlight upload were not run. Signing needs a paid Apple Developer Program team plus certificate/profile (or a free personal team in Xcode on a Mac for one device, valid 7 days); CI signing additionally needs repository secrets `APPLE_TEAM_ID`, `ASC_API_KEY_ID`, `ASC_API_KEY_ISSUER_ID` and `ASC_API_KEY_BASE64`.
+- **iPhone runtime behaviour.** No simulator or physical iPhone run: unverified are install/launch, camera QR pairing, Keychain storage, live screen streaming and gestures, remote keyboard/window/app actions, voice permissions, local notifications, background/foreground reconnection and Tailscale over mobile data.
+- **Artifact lifetime.** GitHub keeps the artifact for 14 days. Re-run the **iOS IPA** workflow (push to `mobile/**` or manual dispatch) to produce a new artifact.
 
 ## Fresh context, delete all chats, automatic app/window choice and unclipped island replies (2026-12-24)
 
@@ -1155,7 +1194,7 @@ reported by file/type only; no values are reproduced here.
 
 ## Eleventh pass: Sollstice Mobile (desktop side) (2026-12-24)
 
-Added the desktop Mobile Access backend (`src-tauri/src/mobile/`) and Settings → Mobile Access (`src/components/MobileAccessPanel.tsx`). The native iPhone app, Xcode project, build script and iOS workflow were written in the local working copy (`mobile/` and `.github/workflows/ios-ipa.yml`), which is **ignored by git and not published in this repository yet**; the desktop side is included. Only the desktop side could be run on this Windows 11 machine. The iOS app was not compiled; no `.ipa` exists. Details are in [MOBILE.md](MOBILE.md).
+Added the desktop Mobile Access backend (`src-tauri/src/mobile/`) and Settings → Mobile Access (`src/components/MobileAccessPanel.tsx`). The native iPhone app, Xcode project, build script and iOS workflow were written in the local working copy (`mobile/` and `.github/workflows/ios-ipa.yml`), which was **ignored by git and not published in this repository yet** at that time (published later — see the iPhone publication section above); the desktop side is included. Only the desktop side could be run on this Windows 11 machine. The iOS app was not compiled at that time, and no `.ipa` existed then. Details are in [MOBILE.md](MOBILE.md).
 
 ### Automated checks
 
@@ -1167,8 +1206,8 @@ Added the desktop Mobile Access backend (`src-tauri/src/mobile/`) and Settings �
 | `npm run typecheck` | Pass. |
 | `npm run build` | Pass. |
 | `npm run tauri:build` | Exit 0. MSI 6.42 MiB (`569ede242fec6ae56d092144113a13159f7728b2ec67ffbb625e3199f227f177`), NSIS setup 4.87 MiB (`6ad980cb0dd0b34a28fb801da2813b738ec4502671df3248903b262097e01d5b`), `sollstice.exe` (`08d9331514485d3ea344d5156172d9b3cc4d06e931de3aa3f1942f1961d29705`). Unsigned, as before. |
-| `bash -n mobile/scripts/build_ipa.sh` | Local working copy only (`mobile/` is not in this repository): pass (script not run: needs macOS/Xcode). |
-| Static iOS checks | Local working copy only (`mobile/` is not in this repository): all 17 Swift files pass a delimiter-balance scan; `Info.plist`, `Contents.json` and the shared scheme parse as XML/JSON. No Swift compiler was available, so this is not a compile check. |
+| `bash -n mobile/scripts/build_ipa.sh` | Local working copy only at that time (`mobile/` was not in this repository yet): pass (script not run: needs macOS/Xcode). |
+| Static iOS checks | Local working copy only at that time (`mobile/` was not in this repository yet): all 17 Swift files pass a delimiter-balance scan; `Info.plist`, `Contents.json` and the shared scheme parse as XML/JSON. No Swift compiler was available, so this is not a compile check. |
 
 ### Live API and WebSocket pass (debug build + Vite, real Ollama on `127.0.0.1:48399`)
 
@@ -1201,8 +1240,10 @@ One review pass found items that were fixed before closing the pass. All are sta
 
 ### Publication note: iPhone app excluded from the first public push
 
-- `.gitignore` excludes the root `/mobile/` and `/mobile/build/`, `.github/workflows/ios-ipa.yml`, `*.ipa`, `DerivedData/`, `xcuserdata/`, `*.xcuserdata/`, `*.xcuserstate`, `*.mobileprovision`, `*.p8`, `AuthKey_*.p8` and `mobile.json`. The desktop backend in `src-tauri/src/mobile/` stays tracked. The iPhone app is in development and is not published yet; the local files remain on this PC. `docs/settings.example.json` stays tracked.
-- The initial commit contains the desktop app and the Mobile Access desktop side (167 tracked files). README, CHANGELOG, MOBILE, ARCHITECTURE, CONFIGURATION and DEPENDENCIES state that the iPhone app is not in this repository yet. The table rows marked "local working copy only" refer to files outside this commit.
+_Historical note (later on 2026-12-24): this exclusion was temporary. The iPhone app source and workflow were published on branch `publish-ios-ipa` and compiled in GitHub Actions; see the iPhone publication section above._
+
+- `.gitignore` excludes the root `/mobile/` and `/mobile/build/`, `.github/workflows/ios-ipa.yml`, `*.ipa`, `DerivedData/`, `xcuserdata/`, `*.xcuserdata/`, `*.xcuserstate`, `*.mobileprovision`, `*.p8`, `AuthKey_*.p8` and `mobile.json`. The desktop backend in `src-tauri/src/mobile/` stays tracked. At that time the iPhone app was in development and not published; the local files remained on this PC. `docs/settings.example.json` stays tracked.
+- The initial commit contains the desktop app and the Mobile Access desktop side (167 tracked files). README, CHANGELOG, MOBILE, ARCHITECTURE, CONFIGURATION and DEPENDENCIES stated at that time that the iPhone app was not in this repository yet. The table rows marked "local working copy only" refer to files outside this commit.
 - Checks after the documentation and ignore-rule edits: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --lib` (190 passed, 0 failed, 1 ignored), `npm run typecheck`, `npm run build` pass. A secrets/personal-data sweep of all 167 tracked files (143 text, 24 binary) found no real hits.
 
 ### Not verified at runtime in this pass
@@ -1357,7 +1398,7 @@ In the eleventh pass for Mobile Access (2026-12-24):
 
 - `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --lib` (190 passed, 0 failed, 1 ignored), `npm run typecheck`, `npm run build` and `npm run tauri:build` pass. The rebuilt unsigned installers are NSIS `Sollstice_0.1.0_x64-setup.exe` (5,110,594 bytes) and MSI `Sollstice_0.1.0_x64_en-US.msi` (6,733,824 bytes).
 - The desktop Mobile Access backend and **Settings → Mobile Access** page were tested live on Windows 11: 119/119 API/WebSocket checks with real Ollama, remote input and screen capture, 14/14 desktop UI checks, and a release-binary smoke test (22/22 API checks and 10/10 UI checks).
-- The native SwiftUI iPhone app, Xcode project, build script and iOS CI workflow are in development in the local working copy and are **not published in this repository yet**; they were not compiled here and no `.ipa` exists. See [docs/MOBILE.md](MOBILE.md) and the verification record above.
+- The native SwiftUI iPhone app, Xcode project, build script and iOS CI workflow were in development in the local working copy and **not published in this repository yet** at that time; they were not compiled here and no `.ipa` existed then. They were published later and compiled unsigned in GitHub Actions — see the iPhone publication section above and [docs/MOBILE.md](MOBILE.md).
 
 What was **not exercised at runtime** — real key presses through the global hook (hold-to-talk, `Ctrl+Win` tap, chords in another app), human speech through the live microphone, audible Gemini TTS playback and interruption in the app, live cloud speech or AI providers (tested against local mocks only), the wake word, autostart and tray-menu actions, island placement on a second monitor, light theme, data export/clear, model pull/delete, image attachments, and installing the MSI package — is listed in the verification record above.
 

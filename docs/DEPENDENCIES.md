@@ -29,9 +29,9 @@ This page lists direct dependencies as declared in `src-tauri/Cargo.toml` and `p
 
 Target-specific: `windows-sys` is only used under `cfg(windows)`. The Linux/macOS desktop input paths are incomplete in v0.1, so those targets are not supported even though the crate graph would compile with stubs.
 
-## iOS app (in development — local `mobile/ios`, not yet published in this repository)
+## iOS app (`mobile/ios`)
 
-The iPhone app is not part of this repository yet; its source stays in the local `mobile/ios` folder (ignored by git) until it is published. It uses only Apple SDK frameworks and has no Swift Package or CocoaPods dependency: SwiftUI, UIKit, Foundation, Combine, Security (Keychain), AVFoundation, Speech, UserNotifications and CoreGraphics/ImageIO through UIKit. Xcode 16+ and the iOS 17 SDK are required to build. XcodeGen is optional and only used to regenerate the project from `project.yml`.
+The iPhone app source is part of this repository under `mobile/ios`. It uses only Apple SDK frameworks and has no Swift Package or CocoaPods dependency: SwiftUI, UIKit, Foundation, Combine, Security (Keychain), AVFoundation, Speech, UserNotifications and CoreGraphics/ImageIO through UIKit. Xcode 16+ and the iOS 17 SDK are required to build. XcodeGen is optional and only used to regenerate the project from `project.yml`.
 
 ## npm packages (`package.json`)
 

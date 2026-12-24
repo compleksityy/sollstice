@@ -4,7 +4,7 @@
 
 Sollstice Desktop stays the engine: Rust owns Ollama access, the agent loop, tools, approvals, SQLite conversations and desktop input. The iPhone is a native SwiftUI client. There is no cloud relay, no Sollstice account and no second agent on the phone.
 
-> **Status — read this first.** The desktop Mobile Access backend and its **Settings → Mobile Access** page are in this repository and were built and verified live on Windows 11 (119/119 API/WebSocket checks, 14/14 desktop UI checks, and release-binary smoke checks; see [What was tested](#7-what-was-tested)). The iPhone app is **in development and not published in this repository yet**: the local `mobile/` folder (SwiftUI source, Xcode project, app icon, `build_ipa.sh`) and `.github/workflows/ios-ipa.yml` are excluded by `.gitignore`, so a clone of this repository cannot build the iPhone app. Those files have **not been compiled or archived**: this machine runs Windows and has no macOS, Xcode, Swift compiler, Apple signing certificate or provisioning profile. **No `.ipa` file exists** — not signed, not unsigned. The build steps below apply to the local working copy on a Mac once the mobile files are published. No physical iPhone or Tailscale cross-network test was possible here either.
+> **Status — read this first.** The desktop Mobile Access backend and its **Settings → Mobile Access** page were built and verified live on Windows 11 (119/119 API/WebSocket checks, 14/14 desktop UI checks, and release-binary smoke checks; see [What was tested](#7-what-was-tested)). The iPhone app source is in this repository under `mobile/`. Its SwiftUI target compiles and archives in the **iOS IPA** GitHub Actions workflow on `macos-15` with Xcode 16.4: run [51666209215](https://github.com/compleksityy/sollstice/actions/runs/51666209215) (commit `7ea8c9d`) built an **unsigned** `Sollstice-1.0.0-unsigned.ipa` (1,010,103 bytes, SHA-256 `969719589f181d1cd1324e299cf2ff1a305e1e2e9b659b168baecebd2296b25f`, uploaded as artifact `Sollstice-Mobile-IPA`). That IPA is **not signed and cannot be installed on an iPhone**. **No signed IPA exists yet**: signing needs an Apple Developer team, signing certificate and provisioning profile. No simulator run, physical iPhone test or Tailscale cross-network test has happened.
 
 ---
 
@@ -73,9 +73,9 @@ Pairing, session and authentication rules:
 - Binding modes: `tailscale` (default; finds the PC's Tailscale IPv4 via the CLI or a `100.64.0.0/10` adapter, with clear errors when Tailscale is missing or signed out), `localhost` (loopback only, for same-PC testing) and `custom` (private IP literals only — public IPs are refused). Public exposure is not supported.
 - `Settings → Mobile Access` (desktop) starts/stops/rebinds the server when saved, shows the listening address, Tailscale state, live screen-stream indicator, pair button with QR + countdown, paired devices with revoke and Disconnect all, recent connection activity and security notes.
 
-### iPhone app (local working copy `mobile/ios/Sollstice/` — not yet published in this repository)
+### iPhone app (`mobile/ios/Sollstice/`)
 
-Pure SwiftUI + Apple frameworks; **no third-party packages** and no package manager needed. This source is kept locally and ignored by git until it is ready to publish.
+Pure SwiftUI + Apple frameworks; **no third-party packages** and no package manager needed. The source is tracked in this repository. The Xcode 16 project uses a synchronised folder group, so the Swift files under `mobile/ios/Sollstice/` are part of the target.
 
 | File | Responsibility |
 | --- | --- |
@@ -167,7 +167,7 @@ WebRTC and JPEG-over-WebSocket were both considered for the Windows → iPhone v
 
 ## 5. Build and install the iOS app
 
-These steps apply to the local working copy. The `mobile/` folder and `.github/workflows/ios-ipa.yml` are not in this repository yet, so a fresh clone contains only the desktop Mobile Access side.
+These steps apply to a clone of this repository. `mobile/` and `.github/workflows/ios-ipa.yml` are tracked; `.gitignore` keeps `mobile/build/`, `*.ipa` and signing artefacts out of git.
 
 ### Requirements
 
@@ -177,16 +177,17 @@ These steps apply to the local working copy. The `mobile/` folder and `.github/w
 - The iPhone's UDID registered in the developer portal for ad-hoc builds, or a connected device for Xcode development installs.
 - A physical iPhone (iOS 17+) for camera/QR, microphone/speech and local network tests.
 
-### Option A — GitHub Actions (no Mac needed locally; after the mobile files are published)
+### Option A — GitHub Actions (no Mac needed locally)
 
-The local `.github/workflows/ios-ipa.yml` is ignored by git for now. When `mobile/` and that workflow are added to the repository, it runs on `macos-15` and uploads the `.ipa` and its SHA-256 as an artifact.
+`.github/workflows/ios-ipa.yml` runs on `macos-15` with Xcode 16.4 and uploads the `.ipa` and its SHA-256 as the `Sollstice-Mobile-IPA` artifact (kept for 14 days).
 
-1. Publish `mobile/` and `.github/workflows/ios-ipa.yml` in the GitHub repository (remove the temporary ignore rules first).
-2. Add repository secrets when you want a signed build:
-   - `APPLE_TEAM_ID` — 10-character team ID.
-   - `ASC_API_KEY_ID`, `ASC_API_KEY_ISSUER_ID`, `ASC_API_KEY_BASE64` — an App Store Connect API key (`.p8`, base64-encoded). The workflow maps these to the script's `ASC_KEY_ID` / `ASC_ISSUER_ID` names; when running the script locally you can set either pair.
-3. Actions → **iOS IPA** → Run workflow; choose `development`, `ad-hoc`, `app-store-connect` or `release-testing`.
-4. Download the `Sollstice-Mobile-IPA` artifact. Without signing secrets the workflow warns and uploads an **unsigned** `.ipa` that cannot be installed on an iPhone.
+- **Automatic proof builds:** a push that changes `mobile/**` or the workflow runs an **unsigned** build.
+- **Manual builds:** Actions → **iOS IPA** → Run workflow; choose `development`, `ad-hoc`, `app-store-connect` or `release-testing` and optionally regenerate the project with XcodeGen. With signing secrets it produces a signed `.ipa`; without them it warns and uploads an unsigned `.ipa` that cannot be installed on an iPhone.
+- **Signing secrets** (only needed for signed builds):
+  - `APPLE_TEAM_ID` — 10-character team ID.
+  - `ASC_API_KEY_ID`, `ASC_API_KEY_ISSUER_ID`, `ASC_API_KEY_BASE64` — an App Store Connect API key (`.p8`, base64-encoded). The workflow maps these to the script's `ASC_KEY_ID` / `ASC_ISSUER_ID` names; when running the script locally you can set either pair.
+- **Download:** open the workflow run and download the `Sollstice-Mobile-IPA` artifact.
+- **Verified unsigned result (2026-12-24):** run [51666209215](https://github.com/compleksityy/sollstice/actions/runs/51666209215) on `publish-ios-ipa` (commit `7ea8c9d`) succeeded in 1 min 36 s and uploaded `Sollstice-Mobile-IPA` (artifact ID `17800467281`, 1,008,668 bytes): `Sollstice-1.0.0-unsigned.ipa` (1,010,103 bytes, SHA-256 `969719589f181d1cd1324e299cf2ff1a305e1e2e9b659b168baecebd2296b25f`) plus its `.sha256` file. The archive contains `Payload/Sollstice.app` (bundle `com.sollstice.mobile`, version 1.0.0 build 1, minimum iOS 17.0) with **no `_CodeSignature` and no provisioning profile** — it is unsigned and not installable.
 
 ### Option B — Build on a Mac
 
@@ -256,11 +257,12 @@ If pairing succeeds but the PC is unreachable, the app stays paired and shows th
 
 ### iPhone app
 
-Not executed here. The Swift sources were written against the verified API and checked for balanced delimiters, asset/plist/XML/JSON validity, parsed YAML (`project.yml` and the workflow) and bash syntax of the build script, but **no Swift compiler, Xcode build, simulator or device run happened on this Windows machine**. The first real compile will be on a Mac or in the iOS IPA workflow; expect to fix any compiler diagnostics there. Item-by-item device checks still required: camera QR pairing, Keychain persistence, live streaming and gestures, keyboard input, voice permissions, local notifications, backgrounding/foregrounding, and Tailscale across mobile data.
+- **CI compile and archive (unsigned), 2026-12-24.** Run [51666209215](https://github.com/compleksityy/sollstice/actions/runs/51666209215) on `macos-15` with Xcode 16.4 ran `xcodebuild archive` for Release `generic/platform=iOS` and `mobile/scripts/build_ipa.sh --unsigned --clean`, producing the unsigned `Sollstice-1.0.0-unsigned.ipa` described in [Build and install](#5-build-and-install-the-ios-app). The first run ([51665987126](https://github.com/compleksityy/sollstice/actions/runs/51665987126), commit `7074e3e`) found two Swift compiler errors (`Models.swift:294`, `Sockets.swift:89`) and one unused-result warning (`AppState.swift:684`); commit `7ea8c9d` fixed them, and the second run succeeded with no Swift compiler warnings.
+- **Not tested on iPhone.** No simulator run, physical iPhone run, code signing, installation, camera QR pairing, Keychain persistence, live streaming and gestures, keyboard input, voice permissions, local notifications, backgrounding/foregrounding, or Tailscale across mobile data happened. Static checks on Windows (balanced delimiters, plist/XML/JSON validity, project and workflow parsing, bash syntax) preceded the CI compile.
 
 ### Not verified at all
 
-- A compiled or signed `.ipa`, installation on an iPhone, or App Store/TestFlight upload.
+- A **signed or installable** `.ipa`, installation on an iPhone, a simulator run, or App Store/TestFlight upload. Only the unsigned inspection `.ipa` from CI exists.
 - Physical iPhone flows (launch, QR scan, touch gestures, keyboard, voice, notifications, reconnection UI).
 - Real Tailscale cross-network connectivity (home broadband ↔ mobile data); Tailscale is not installed on this PC, so only loopback, error messaging and public-IP refusal were verified.
 - PC shutdown/restart while a phone is connected (the reconnect/backoff logic is reasoned from code; network-socket failure handling was exercised only by Disconnect all/revoke and server stop/start).
@@ -287,7 +289,7 @@ Not executed here. The Swift sources were written against the verified API and c
 
 - Rust: `src-tauri/src/mobile/{mod.rs,server.rs,remote.rs}`, `state.rs` (runtime + shutdown), `lib.rs` (module, init, Tauri commands `mobile_status`, `mobile_pairing_begin`, `mobile_pairing_cancel`, `mobile_device_revoke`, `mobile_disconnect_all`), `commands.rs` (`send_chat_inner`, apply mobile settings), `settings.rs` (`MobileSettings`), `system.rs` (`capture_monitor_raw`), `db.rs` (`delete_message_and_after`), `Cargo.toml` (`axum`, `qrcode`, `sha2`, `image` JPEG feature).
 - Desktop UI: `src/components/MobileAccessPanel.tsx`, `src/pages/SettingsPage.tsx`, `src/lib/types.ts`, `docs/settings.example.json`.
-- iOS (local working copy only, ignored by git until published): `mobile/ios/Sollstice/**` (17 Swift files, `Info.plist`, `Assets.xcassets`), `mobile/ios/project.yml`, `mobile/ios/Sollstice.xcodeproj/**`, `mobile/scripts/build_ipa.sh`, `.github/workflows/ios-ipa.yml`.
+- iOS (in this repository under `mobile/`): `mobile/ios/Sollstice/**` (17 Swift files, `Info.plist`, `Assets.xcassets`), `mobile/ios/project.yml`, `mobile/ios/Sollstice.xcodeproj/**`, `mobile/scripts/build_ipa.sh`, `.github/workflows/ios-ipa.yml`.
 - Docs (in this repository): `docs/MOBILE.md`, updates to `README.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `docs/DEPENDENCIES.md`, `docs/VERIFICATION.md`.
 
 No new runtime dependency was added to the iPhone app.
@@ -297,7 +299,7 @@ No new runtime dependency was added to the iPhone app.
 ## 10. Manual configuration checklist
 
 1. **Apple signing:** team ID, certificate and (for ad-hoc) registered iPhone UDID; for CI, App Store Connect API key secrets. Without these no installable `.ipa` exists.
-2. **Build on macOS (after the mobile files are published):** run `mobile/scripts/build_ipa.sh` from the local working copy with your team, or run the GitHub Actions workflow once it is in the repository; install the signed `.ipa` or run from Xcode on the iPhone.
+2. **Build on macOS:** run `mobile/scripts/build_ipa.sh` from a clone with your Apple team, or add the four Apple secrets and run the **iOS IPA** workflow manually for a signed build; install the signed `.ipa` or run from Xcode on the iPhone. The unsigned CI path already works without a Mac (see [Build and install](#5-build-and-install-the-ios-app)).
 3. **Tailscale:** install and sign in on the PC and the iPhone (same tailnet). Not installed on this PC at test time.
 4. **Windows Firewall:** allow Sollstice on Private networks / the Tailscale interface for the chosen port (default 48321).
 5. **Sollstice Desktop:** Settings → Mobile Access → enable, choose Tailscale, save, and confirm the address shown matches the PC's `100.x` IP.
