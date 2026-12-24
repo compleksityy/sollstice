@@ -8,6 +8,7 @@ dist-ssr/
 build/
 *.tsbuildinfo
 src-tauri/target/
+/target/
 src-tauri/gen/schemas/
 
 # Environment and secrets
@@ -51,9 +52,11 @@ settings.json
 *.db
 *.db-shm
 *.db-wal
+*.db-journal
 *.sqlite
 *.sqlite3
 *.sqlite3-*
+*.sqlite-*
 data/
 screenshots/
 .cloud-attachments/
