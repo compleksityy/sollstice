@@ -1,9 +1,9 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="brand/exports/sollstice-logo-mono-light-2400.png">
-  <source media="(prefers-color-scheme: light)" srcset="brand/exports/sollstice-logo-on-light-2400.png">
-  <img src="brand/exports/sollstice-logo-primary-2400.png" alt="Sollstice" width="360">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/sollstice-logo-mono-light-2400.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/sollstice-logo-on-light-2400.png">
+  <img src="assets/sollstice-logo-primary-2400.png" alt="Sollstice" width="360">
 </picture>
 
 ### A local-first AI desktop assistant with a memory.
@@ -18,7 +18,7 @@
 
 [Quick start](#quick-start) · [Features](#features) · [Privacy](#privacy-by-design) · [Architecture](#architecture) · [Docs](#documentation) · [Contributing](#contributing)
 
-<img src="docs/media/home.png" alt="Sollstice home screen" width="900">
+<img src="assets/home.png" alt="Sollstice home screen" width="900">
 
 </div>
 
@@ -105,7 +105,7 @@ For multi-step requests the model builds a validated plan with `update_plan`, pi
 
 Sollstice operates the PC with the real mouse and keyboard: move, click, double-click, right-click, scroll, drag, type, and press shortcuts; open, focus, minimise, move, resize, and close windows; and find and act on controls through Windows UI Automation with a verified real click as fallback. After covered actions it checks which window is in front and what changed, and the `screenshot` tool lets the agent verify its own work.
 
-<img src="docs/media/approval-gate.png" alt="Sollstice approval dialog showing the exact tool and arguments" width="760">
+<img src="assets/approval-gate.png" alt="Sollstice approval dialog showing the exact tool and arguments" width="760">
 
 </details>
 
