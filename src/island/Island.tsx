@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   AlertTriangle,
   AppWindow,
@@ -125,10 +125,20 @@ function Equalizer({ bars = 16 }: { bars?: number }) {
   );
 }
 
+// The overlay window is clamped by Rust to the monitor height minus a small
+// edge margin. Keep the panel below the screen work area so the footer and the
+// history list stay reachable on short displays or high display scaling: when
+// the content is taller, the panel itself scrolls instead of being clipped.
+function islandPanelMaxHeight(): number {
+  const avail = typeof window === "undefined" ? 0 : (window.screen?.availHeight ?? 0);
+  return avail > 240 ? Math.max(220, Math.floor(avail - 28)) : 0;
+}
+
 export default function Island() {
   const [snap, setSnap] = useState<IslandState>(EMPTY);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [panelMaxHeight, setPanelMaxHeight] = useState<number>(() => islandPanelMaxHeight());
   const [historyOpen, setHistoryOpen] = useState(false);
   const [lastActivity, setLastActivity] = useState(Date.now());
   // Fullscreen handling. While a fullscreen window is in front the collapsed
@@ -140,6 +150,7 @@ export default function Island() {
   const [peek, setPeek] = useState(false); // explicitly shown (tray, Settings) while fullscreen
   const [fsOut, setFsOut] = useState(false); // faded out or animating out
   const fitRef = useRef<HTMLDivElement | null>(null);
+  const responseRef = useRef<HTMLParagraphElement | null>(null);
   const lastViewRef = useRef<{ view: string; height: number }>({ view: "", height: -1 });
   const expandedRef = useRef(expanded);
   const fullscreenRef = useRef(fullscreen);
@@ -172,6 +183,12 @@ export default function Island() {
       view,
       height: view === "collapsed" ? null : target,
     }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const update = () => setPanelMaxHeight(islandPanelMaxHeight());
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
   }, []);
 
   // ---- mount: listeners and first settings ----
@@ -379,6 +396,14 @@ export default function Island() {
     if (!closing && !hidden) startDismiss();
   }, [fullscreen, expanded, historyOpen, peek, fsOut, animations, startDismiss]);
 
+  // Keep the newest streamed words in view inside the scrolling reply card;
+  // a finished reply starts at its top.
+  useEffect(() => {
+    const el = responseRef.current;
+    if (!el) return;
+    el.scrollTop = snap.responseStreaming ? el.scrollHeight : 0;
+  }, [snap.response, snap.responseStreaming]);
+
   // ---- size requests ----
   useLayoutEffect(() => {
     requestView(expanded, historyOpen);
@@ -449,7 +474,10 @@ export default function Island() {
   const rootClass = `island-root island-anim-${animations} phase-${phase}`;
   // While dismissed for fullscreen the root fades and lifts away; CSS
   // transitions between this style and the normal one.
-  const rootStyle = fsOut ? { opacity: 0, transform: "translateY(-10px) scale(0.94)" } : { opacity };
+  const rootStyle: CSSProperties = {
+    ...(fsOut ? { opacity: 0, transform: "translateY(-10px) scale(0.94)" } : { opacity }),
+    ...(panelMaxHeight ? ({ "--island-max-h": `${panelMaxHeight}px` } as CSSProperties) : {}),
+  };
 
   // ---- collapsed ----
   if (!expanded) {
@@ -708,7 +736,7 @@ export default function Island() {
                     {snap.command}
                   </p>
                 )}
-                <p className={`island-response-text ${historyOpen ? "full" : ""} ${snap.responseStreaming ? "streaming" : ""}`}>
+                <p ref={responseRef} className={`island-response-text ${snap.responseStreaming ? "streaming" : ""}`}>
                   {snap.response}
                   {snap.responseStreaming && <span className="island-caret" aria-hidden="true" />}
                 </p>

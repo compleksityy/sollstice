@@ -256,10 +256,6 @@ pub async fn launch(name: &str) -> Result<Outcome, String> {
         match crate::finder::launch_plan(&name) {
             LaunchPlan::Blocked(message) => Err(message),
             LaunchPlan::NotFound(message) => Err(message),
-            LaunchPlan::Ambiguous { label, options } => Err(format!(
-                "More than one application matches “{label}”. Type a more exact name. Matches: {}",
-                options.join("; ")
-            )),
             LaunchPlan::Installed { .. } => {
                 let summary = crate::finder::launch_application(&name)?;
                 Ok(Outcome {

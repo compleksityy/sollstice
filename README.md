@@ -73,7 +73,7 @@ This produces a per-user NSIS setup (~5 MB) and an MSI (~7 MB) under `src-tauri/
 <details>
 <summary><strong>Dynamic Island & shortcuts</strong></summary>
 
-A non-focusable floating pill that expands into a compact panel with streamed transcript and reply, stop/interrupt, conversation context, and expandable history. Position, display, size, opacity, animations, always-on-top, auto-collapse, and startup view are configurable, and the collapsed opener steps aside over fullscreen windows.
+A non-focusable floating pill that expands into a compact panel with streamed transcript and reply, stop/interrupt, conversation context, and expandable history. Long replies, the prompt line and history entries are never cut off: the prompt wraps, the reply and history cards scroll, the panel follows the stream while a reply is written, and the panel itself scrolls on short displays. Position, display, size, opacity, animations, always-on-top, auto-collapse, and startup view are configurable, and the collapsed opener steps aside over fullscreen windows.
 
 Global shortcuts use one Windows low-level keyboard hook — no polling:
 
@@ -94,7 +94,7 @@ Settings → Shortcuts can record, clear, restore, and test bindings, and shows 
 <details>
 <summary><strong>Chat, agent & plans</strong></summary>
 
-Streaming chat with local Ollama models (or an optional OpenAI-compatible cloud provider), multiple conversations, Markdown, image attachments, “Use screen” and “Tools” switches, per-step tool cards, and a `Ctrl K` command palette. A badge always shows whether the current model is local or uses the internet. Model settings cover temperature, context size, step limit (8 by default), streaming and tool-calling.
+Streaming chat with local Ollama models (or an optional OpenAI-compatible cloud provider), multiple conversations, Markdown, image attachments, “Use screen” and “Tools” switches, per-step tool cards, and a `Ctrl K` command palette. A badge always shows whether the current model is local or uses the internet. Model settings cover temperature, context size, step limit (8 by default), streaming and tool-calling. Each new message starts with a fresh model context: earlier messages stay in the saved conversation but are not sent to the model again, while saved memories still apply. **Delete all chats** in the sidebar clears every conversation and message on this PC after a confirmation step, keeping saved memories, desktop activity and settings.
 
 For multi-step requests the model builds a validated plan with `update_plan`, picks tools, checks results, recovers from failures, and reports what it actually did. Leftover steps raise a notice instead of a silent stop.
 
@@ -103,7 +103,7 @@ For multi-step requests the model builds a validated plan with `update_plan`, pi
 <details>
 <summary><strong>Desktop control</strong></summary>
 
-Sollstice operates the PC with the real mouse and keyboard: move, click, double-click, right-click, scroll, drag, type, and press shortcuts; open, focus, minimise, move, resize, and close windows; and find and act on controls through Windows UI Automation with a verified real click as fallback. `ui_control` supports invoke, click, double-click, right-click, set text, focus, select, toggle, expand and collapse; it refuses off-screen controls and never fills password fields. After covered actions it checks which window is in front and what changed, and the `screenshot` tool lets the agent verify its own work.
+Sollstice operates the PC with the real mouse and keyboard: move, click, double-click, right-click, scroll, drag, type, and press shortcuts; open, focus, minimise, move, resize, and close windows; and find and act on controls through Windows UI Automation with a verified real click as fallback. `ui_control` supports invoke, click, double-click, right-click, set text, focus, select, toggle, expand and collapse; it refuses off-screen controls and never fills password fields. After covered actions it checks which window is in front and what changed, and the `screenshot` tool lets the agent verify its own work. When an app or window name is ambiguous, Sollstice picks the closest executable or window itself instead of asking which one you mean.
 
 <img src="assets/approval-gate.png" alt="Sollstice approval dialog showing the exact tool and arguments" width="760">
 

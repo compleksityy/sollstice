@@ -207,6 +207,7 @@ pub fn run() {
             commands::list_conversations,
             commands::get_messages,
             commands::delete_conversation,
+            commands::delete_all_conversations,
             commands::rename_conversation,
             commands::search_conversations,
             commands::send_chat,

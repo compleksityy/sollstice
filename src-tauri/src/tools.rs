@@ -274,7 +274,7 @@ pub fn tool_definitions(settings: &Settings) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "open_application",
-                "description": "Launch an app by display name, executable name or absolute .exe path (for example notepad, calculator or chrome). Checks Start Menu shortcuts, Windows app registrations and installed programs first, then drives for a matching .exe. Shells, scripts and installers are refused. With several matches, ask the user to choose; exes found on disk need approval.",
+                "description": "Launch an app by display name, executable name or absolute .exe path (for example notepad, calculator or chrome). Checks Start Menu shortcuts, Windows app registrations and installed programs first, then drives for a matching .exe. If several apps match, it picks the closest match itself; do not ask the user which executable to use. Shells, scripts and installers are refused. Exes found on disk need approval.",
                 "parameters": {
                     "type": "object",
                     "properties": { "name": { "type": "string", "description": "Display name, executable name or absolute .exe path." } },
@@ -464,12 +464,12 @@ pub fn tool_definitions(settings: &Settings) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "manage_window",
-                "description": "Focus, minimise, restore, maximise, close, move or resize a window. `close` sends the normal close request (the app may ask to save; check the result). `move` needs x and y; `resize` needs width and height. Every action checks its result and reports errors. The user must approve every change.",
+                "description": "Focus, minimise, restore, maximise, close, move or resize a window. `close` sends the normal close request (the app may ask to save; check the result). If several windows match, the closest one is chosen by itself (executable/app match first, then the active window); do not ask the user which one. `move` needs x and y; `resize` needs width and height. Every action checks its result and reports errors. The user must approve every change.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "action": { "type": "string", "enum": ["focus", "minimize", "restore", "maximize", "close", "move", "resize"], "description": "What to do with the window." },
-                        "match": { "type": "string", "description": "Part of the window title or app name, e.g. `notepad` or `Report.docx`." },
+                        "match": { "type": "string", "description": "App or executable name, or part of the window title, e.g. `notepad`, `chrome.exe` or `Report.docx`." },
                         "x": { "type": "integer", "description": "For move: new left edge in desktop pixels." },
                         "y": { "type": "integer", "description": "For move: new top edge in desktop pixels." },
                         "width": { "type": "integer", "description": "For resize: outer width in pixels (160-16000)." },
@@ -763,11 +763,10 @@ pub fn approval_spec(name: &str, args: &Value, settings: &Settings) -> Option<Ap
             }
         }
         "open_application" => match crate::finder::launch_plan(&arg_str(args, "name").unwrap_or_default()) {
-            // Refused, unknown or ambiguous names fail in `execute` with a clear
-            // message; there is nothing to approve yet.
+            // Refused or unknown names fail in `execute` with a clear message;
+            // there is nothing to approve yet.
             crate::finder::LaunchPlan::Blocked(_)
-            | crate::finder::LaunchPlan::NotFound(_)
-            | crate::finder::LaunchPlan::Ambiguous { .. } => None,
+            | crate::finder::LaunchPlan::NotFound(_) => None,
             crate::finder::LaunchPlan::Installed { label, where_, .. } => {
                 if p.confirm_launch {
                     Some(ApprovalSpec {
@@ -1681,7 +1680,7 @@ pub async fn execute(
             };
             let Some(target) = arg_str(&args, "match") else {
                 return fail(
-                    "manage_window needs a `match` string (part of the window title or app name).",
+                    "manage_window needs a `match` string (app or executable name, or part of the window title).",
                 );
             };
             let x = arg_i32(&args, "x");

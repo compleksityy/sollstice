@@ -219,6 +219,17 @@ pub fn delete_conversation(state: State<'_, AppState>, id: String) -> Result<(),
     state.db.delete_conversation(&id)
 }
 
+/// Delete every conversation and its messages. Active runs are cancelled
+/// first; saved memories and other data are untouched. The chat epoch lock
+/// keeps this atomic against a send that is still being prepared.
+#[tauri::command]
+pub fn delete_all_conversations(state: State<'_, AppState>) -> Result<(), String> {
+    let mut epoch = state.chat_epoch.lock().unwrap_or_else(|p| p.into_inner());
+    state.cancel_all_runs();
+    *epoch = epoch.wrapping_add(1);
+    state.db.delete_all_conversations()
+}
+
 #[tauri::command]
 pub fn rename_conversation(
     state: State<'_, AppState>,
@@ -489,6 +500,7 @@ pub async fn send_chat_inner(
         return Err("Write a message, attach an image, or turn on Use screen.".into());
     }
 
+    let chat_epoch = *state.chat_epoch.lock().unwrap_or_else(|p| p.into_inner());
     let settings = state.settings();
     let screenshot = if use_screen {
         let window = window.ok_or_else(|| {
@@ -500,6 +512,14 @@ pub async fn send_chat_inner(
         None
     };
 
+    // Hold the chat epoch lock from the check through the user-message write
+    // and run registration. Delete all chats bumps the epoch under the same
+    // lock, so an old send either stops here or is registered before the
+    // delete cancels every run and clears the tables.
+    let epoch_guard = state.chat_epoch.lock().unwrap_or_else(|p| p.into_inner());
+    if *epoch_guard != chat_epoch {
+        return Err("Chats were deleted while this message was being prepared.".into());
+    }
     let conversation = match conversation_id {
         Some(id) if !id.trim().is_empty() => state
             .db
@@ -554,6 +574,7 @@ pub async fn send_chat_inner(
             conversation_id: conversation.id.clone(),
         },
     );
+    drop(epoch_guard);
 
     let input = agent::AgentInput {
         run_id: run_id.clone(),
@@ -851,7 +872,9 @@ pub fn export_data_file(app: AppHandle, state: State<'_, AppState>) -> Result<St
 
 #[tauri::command]
 pub fn clear_all_data(state: State<'_, AppState>) -> Result<(), String> {
+    let mut epoch = state.chat_epoch.lock().unwrap_or_else(|p| p.into_inner());
     state.cancel_all_runs();
+    *epoch = epoch.wrapping_add(1);
     state.db.clear_all()
 }
 

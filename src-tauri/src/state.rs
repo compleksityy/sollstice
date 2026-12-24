@@ -52,6 +52,13 @@ pub struct AppState {
     pub observation: crate::observation::ObservationMemory,
     /// Mobile Access server, paired devices and live stream state.
     pub mobile: Arc<crate::mobile::MobileRuntime>,
+    /// Conversation epoch. Sends capture this value, then hold the lock while
+    /// they check it, store the user message and register their run. Delete
+    /// all chats (and clear all data) hold the same lock while they cancel
+    /// runs, bump the epoch and clear the tables, so a send that started
+    /// before the delete cannot recreate a conversation afterwards.
+    /// Lock order: chat_epoch → runs → approvals.
+    pub chat_epoch: Mutex<u64>,
 }
 
 impl AppState {
@@ -71,6 +78,7 @@ impl AppState {
             last_tts_error: Mutex::new(None),
             model_cache: Mutex::new(HashMap::new()),
             observation: crate::observation::ObservationMemory::new(),
+            chat_epoch: Mutex::new(0),
         }
     }
 

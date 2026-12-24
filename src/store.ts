@@ -94,6 +94,30 @@ function rememberFinishedRun(runId: string) {
     if (first) finishedRuns.delete(first);
   }
 }
+// Chats deleted while a send or refresh was in flight. Bumped by Delete all
+// chats; events, send responses and list refreshes from an older epoch are
+// ignored so a deleted conversation cannot reappear on screen.
+let chatDeleteEpoch = 0;
+let pendingSendEpoch = 0;
+// The send_chat command currently in flight, so Delete all chats can wait for
+// the backend to register its run before cancelling every run and deleting.
+let pendingSendChat: Promise<SendChatResponse> | null = null;
+// Epoch of each run that finished `send_chat`; runs from an old epoch are stale.
+const runEpochs = new Map<string, number>();
+const staleRuns = new Set<string>();
+function markStaleRun(runId: string) {
+  staleRuns.add(runId);
+  if (staleRuns.size > 50) {
+    const first = staleRuns.values().next().value;
+    if (first) staleRuns.delete(first);
+  }
+}
+function runIsCurrent(runId: string): boolean {
+  if (staleRuns.has(runId)) return false;
+  const runEpoch = runEpochs.get(runId);
+  if (runEpoch !== undefined) return runEpoch === chatDeleteEpoch;
+  return pendingSendEpoch === chatDeleteEpoch;
+}
 
 // Capture bookkeeping. `captureKind` tells whether the active capture is the
 // Local Whisper recorder or the OpenAI-compatible cloud recorder.
@@ -359,6 +383,7 @@ export interface AppStore {
   cancelRun: () => Promise<void>;
   resolveApproval: (requestId: string, approved: boolean) => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
+  deleteAllConversations: () => Promise<void>;
   renameConversation: (id: string, title: string) => Promise<boolean>;
   setDraft: (text: string) => void;
   setComposerUseScreen: (value: boolean) => void;
@@ -489,7 +514,7 @@ export const useStore = create<AppStore>((set, get) => {
   const adoptRun = (runId: string, conversationId: string): boolean => {
     const s = get();
     if (s.stream) return s.stream.runId === runId;
-    if (!s.sending || finishedRuns.has(runId)) return false;
+    if (!s.sending || finishedRuns.has(runId) || !runIsCurrent(runId)) return false;
     set({ stream: { runId, conversationId, phase: "thinking", step: 0 } });
     return true;
   };
@@ -509,6 +534,7 @@ export const useStore = create<AppStore>((set, get) => {
   };
 
   const handleTaskUpdate = (p: TaskUpdateEvent) => {
+    if (!runIsCurrent(p.run_id)) return;
     set({
       taskPlan: {
         runId: p.run_id,
@@ -659,6 +685,7 @@ export const useStore = create<AppStore>((set, get) => {
   };
 
   const handleApproval = (p: ApprovalRequest) => {
+    if (!runIsCurrent(p.run_id)) return;
     set((state) => ({
       approvals: state.approvals.some((a) => a.request_id === p.request_id) ? state.approvals : [...state.approvals, p],
       stream: state.stream && state.stream.runId === p.run_id ? { ...state.stream, phase: "waiting_approval" } : state.stream,
@@ -678,6 +705,7 @@ export const useStore = create<AppStore>((set, get) => {
   };
 
   const handleNotice = (p: NoticeEvent) => {
+    if (!runIsCurrent(p.run_id)) return;
     set((state) => ({
       notices: [...state.notices.slice(-5), { id: `${Date.now()}-${Math.random()}`, conversationId: p.conversation_id, text: p.text }],
     }));
@@ -685,6 +713,18 @@ export const useStore = create<AppStore>((set, get) => {
 
   const handleDone = (p: DoneEvent) => {
     const state = get();
+    if (!runIsCurrent(p.run_id)) {
+      // Completion from a run whose chats were deleted: never touch the
+      // current state, refresh the list or speak the old reply.
+      staleRuns.delete(p.run_id);
+      runEpochs.delete(p.run_id);
+      rememberFinishedRun(p.run_id);
+      if (state.stream?.runId === p.run_id) {
+        set({ stream: null, approvals: state.approvals.filter((a) => a.run_id !== p.run_id) });
+      }
+      return;
+    }
+    runEpochs.delete(p.run_id);
     let wasCurrentRun = state.stream?.runId === p.run_id;
     if (!wasCurrentRun && !state.stream && state.sending && !finishedRuns.has(p.run_id)) {
       // The run finished before `send_chat` returned. Handle it in full and
@@ -2287,8 +2327,10 @@ export const useStore = create<AppStore>((set, get) => {
   // ---- data loaders ----
 
   const refreshConversations = async () => {
+    const epoch = chatDeleteEpoch;
     try {
       const conversations = await call<Conversation[]>("list_conversations");
+      if (epoch !== chatDeleteEpoch) return;
       set({ conversations });
     } catch {
       /* keep existing list */
@@ -2619,9 +2661,11 @@ export const useStore = create<AppStore>((set, get) => {
       // local observation along so Sollstice knows what is on screen without
       // being told. Stale, paused or skipped observations are left out.
       const observation = currentObservationContext(state);
+      const epoch = chatDeleteEpoch;
+      pendingSendEpoch = epoch;
       set({ sending: true });
       try {
-        const response = await call<SendChatResponse>("send_chat", {
+        const request = call<SendChatResponse>("send_chat", {
           conversationId: targetConversation,
           content: text,
           images,
@@ -2629,6 +2673,22 @@ export const useStore = create<AppStore>((set, get) => {
           useTools,
           observation,
         });
+        pendingSendChat = request;
+        let response: SendChatResponse;
+        try {
+          response = await request;
+        } finally {
+          if (pendingSendChat === request) pendingSendChat = null;
+        }
+        if (epoch !== chatDeleteEpoch) {
+          // Chats were deleted while this message was being prepared. Cancel
+          // any run the backend started and keep the empty state.
+          markStaleRun(response.run_id);
+          void call("cancel_chat", { runId: response.run_id }).catch(() => {});
+          set({ sending: false });
+          return false;
+        }
+        runEpochs.set(response.run_id, epoch);
         const current = get();
         // If the user switched chats while the screenshot was being captured,
         // leave the newly selected chat alone. Its history is already stored.
@@ -2674,6 +2734,10 @@ export const useStore = create<AppStore>((set, get) => {
         }
         return true;
       } catch (e) {
+        if (epoch !== chatDeleteEpoch) {
+          set({ sending: false });
+          return false;
+        }
         set({ sending: false });
         toast(errorMessage(e), "error");
         return false;
@@ -2712,6 +2776,57 @@ export const useStore = create<AppStore>((set, get) => {
         await call("delete_conversation", { id });
         set((s) => ({ conversations: s.conversations.filter((c) => c.id !== id) }));
         if (get().activeConversationId === id) get().newChat();
+        void get().refreshStats();
+      } catch (e) {
+        toast(errorMessage(e), "error");
+      }
+    },
+
+    deleteAllConversations: async () => {
+      chatDeleteEpoch += 1;
+      const before = get();
+      for (const id of runEpochs.keys()) markStaleRun(id);
+      runEpochs.clear();
+      if (before.stream) markStaleRun(before.stream.runId);
+      if (before.continuous) before.endContinuous();
+      else if (before.speaking) before.stopSpeaking();
+      // Let an in-flight send_chat finish registering its run (for example
+      // while a screenshot is being captured), so the backend cancels that
+      // run and removes its conversation in the same delete.
+      if (pendingSendChat) {
+        try {
+          await pendingSendChat;
+        } catch {
+          /* sendMessage handles the failure */
+        }
+      }
+      const stream = get().stream;
+      if (stream) {
+        try {
+          await call("cancel_chat", { runId: stream.runId });
+        } catch {
+          /* the run may already be ending */
+        }
+      }
+      try {
+        await call("delete_all_conversations");
+        // Keep the current page: deleting chats from Memory or Settings does
+        // not navigate away. Home shows its greeting because no chat is active.
+        set({
+          conversations: [],
+          activeConversationId: null,
+          messages: [],
+          messagesLoading: false,
+          stream: null,
+          sending: false,
+          approvals: [],
+          chatError: null,
+          taskPlan: null,
+          draft: "",
+          pendingImages: [],
+          composerUseScreen: false,
+          notices: [],
+        });
         void get().refreshStats();
       } catch (e) {
         toast(errorMessage(e), "error");
@@ -3004,9 +3119,23 @@ export const useStore = create<AppStore>((set, get) => {
     stopSpeaking,
 
     clearAllData: async () => {
+      chatDeleteEpoch += 1;
+      const before = get();
+      for (const id of runEpochs.keys()) markStaleRun(id);
+      runEpochs.clear();
+      if (before.stream) markStaleRun(before.stream.runId);
+      if (before.continuous) before.endContinuous();
+      else if (before.speaking) before.stopSpeaking();
+      if (pendingSendChat) {
+        try {
+          await pendingSendChat;
+        } catch {
+          /* sendMessage handles the failure */
+        }
+      }
       try {
         await call("clear_all_data");
-        set({ stream: null, approvals: [], activeConversationId: null, messages: [], conversations: [], capture: null, analysis: null, analysisError: null, actions: [] });
+        set({ stream: null, sending: false, approvals: [], activeConversationId: null, messages: [], conversations: [], chatError: null, taskPlan: null, notices: [], capture: null, analysis: null, analysisError: null, actions: [] });
         await Promise.all([get().refreshConversations(), get().refreshStats(), get().refreshActions(), get().refreshMemories()]);
         toast("All conversations, memories and actions were deleted. Settings were kept.", "success");
       } catch (e) {
@@ -3140,14 +3269,15 @@ export function buildIslandState(s: AppStore): IslandState {
     .map((m) => ({
       id: m.id,
       role: m.role as "user" | "assistant",
-      text: m.content.length > 1200 ? `${m.content.slice(0, 1197)}…` : m.content,
+      // The island shows the complete message; its cards scroll long text.
+      text: m.content,
       at: m.created_at,
     }));
 
-  const responseSource = streaming?.content || lastAssistant?.content || "";
-  const response = responseSource.length > 1400 ? `${responseSource.slice(0, 1397)}…` : responseSource;
-  const commandSource = lastUser?.content ?? s.sttPartial ?? "";
-  const command = commandSource.length > 240 ? `${commandSource.slice(0, 237)}…` : commandSource;
+  // Do not slice replies or prompts here: the Dynamic Island renders the full
+  // text and scrolls inside its cards, so messages are never cut off.
+  const response = streaming?.content || lastAssistant?.content || "";
+  const command = lastUser?.content ?? s.sttPartial ?? "";
   const conversation = s.conversations.find((c) => c.id === s.activeConversationId);
 
   return {

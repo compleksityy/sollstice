@@ -1124,8 +1124,39 @@ mod win {
         }
     }
 
-    /// Find exactly one visible window whose title or app name matches `query`.
-    fn resolve_window(query: &str) -> Result<WindowEntry, String> {
+    /// How well one window matches a query. An executable/app name match wins
+    /// over a title word, so `notepad` finds Notepad instead of a document that
+    /// only mentions the word.
+    fn window_match_score(w: &WindowEntry, needle: &str, needle_noexe: &str) -> Option<i32> {
+        let app = w.app.to_lowercase();
+        let app_stem = app.trim_end_matches(".exe");
+        let title = w.title.to_lowercase();
+        if app == needle || (!needle_noexe.is_empty() && app_stem == needle_noexe) {
+            return Some(100);
+        }
+        if title == needle {
+            return Some(90);
+        }
+        if !needle_noexe.is_empty() && app_stem.starts_with(needle_noexe) {
+            return Some(80);
+        }
+        if needle_noexe.len() >= 3 && app_stem.ends_with(needle_noexe) {
+            return Some(75);
+        }
+        if title.starts_with(needle) {
+            return Some(70);
+        }
+        if title.contains(needle) {
+            return Some(60);
+        }
+        None
+    }
+
+    /// Pick the closest visible window for `query`. Several matching windows
+    /// are normal (for example two Notepad windows): the best app match wins,
+    /// then the foreground window, then Windows' top-to-bottom order. The user
+    /// is never asked to choose a window.
+    fn pick_window_match(windows: Vec<WindowEntry>, query: &str) -> Result<WindowEntry, String> {
         let needle = query.trim().to_lowercase();
         if needle.is_empty() {
             return Err(
@@ -1134,44 +1165,31 @@ mod win {
             );
         }
         let needle_noexe = needle.trim_end_matches(".exe");
-        let windows = visible_windows();
-        let mut matches: Vec<WindowEntry> = windows
+        let foreground = unsafe { GetForegroundWindow() } as usize;
+        let mut ranked: Vec<(i32, bool, usize, WindowEntry)> = windows
             .into_iter()
-            .filter(|w| {
-                let app = w.app.to_lowercase();
-                app == needle
-                    || app.trim_end_matches(".exe") == needle_noexe
-                    || w.title.to_lowercase().contains(&needle)
+            .enumerate()
+            .filter_map(|(index, w)| {
+                window_match_score(&w, &needle, needle_noexe)
+                    .map(|score| (score, w.hwnd == foreground, index, w))
             })
             .collect();
-        if matches.is_empty() {
+        if ranked.is_empty() {
             return Err(format!(
                 "No open window matches `{query}`. Use list_open_apps to see which windows are open."
             ));
         }
-        let exact: Vec<WindowEntry> = matches
-            .iter()
-            .filter(|w| {
-                w.title.to_lowercase() == needle
-                    || w.app.to_lowercase() == needle
-                    || w.app.to_lowercase().trim_end_matches(".exe") == needle_noexe
-            })
-            .cloned()
-            .collect();
-        if exact.len() == 1 {
-            matches = exact;
-        } else if matches.len() > 1 {
-            let titles: Vec<String> = matches
-                .iter()
-                .take(5)
-                .map(|w| format!("“{}” ({})", w.title, w.app))
-                .collect();
-            return Err(format!(
-                "Several windows match `{query}`: {}. Use more of the title.",
-                titles.join(", ")
-            ));
-        }
-        Ok(matches.remove(0))
+        ranked.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        Ok(ranked.remove(0).3)
+    }
+
+    /// Find the closest visible window whose title or app name matches `query`.
+    fn resolve_window(query: &str) -> Result<WindowEntry, String> {
+        pick_window_match(visible_windows(), query)
     }
 
     /// Window actions with verification. `focus`, `minimize`, `restore`,
@@ -1370,6 +1388,46 @@ mod win {
     /// Kept for callers that only focus, minimise, restore or maximise.
     pub fn manage_window(action: &str, query: &str) -> Result<String, String> {
         manage_window_geometry(action, query, None, None, None, None)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn entry(hwnd: usize, title: &str, app: &str) -> WindowEntry {
+            WindowEntry {
+                hwnd,
+                title: title.into(),
+                app: app.into(),
+                pid: 1,
+            }
+        }
+
+        #[test]
+        fn window_matching_prefers_the_app_and_picks_the_best_match() {
+            let windows = vec![
+                entry(1, "notes.txt - Notepad", "notepad.exe"),
+                entry(2, "Untitled - Notepad", "notepad.exe"),
+                entry(3, "Chrome - Settings", "chrome.exe"),
+                entry(4, "Project notes - Visual Studio Code", "Code.exe"),
+            ];
+            // App name matches win over title words; the first matching window
+            // in top-to-bottom order is the tie-break when none is foreground.
+            let picked = pick_window_match(windows.clone(), "notepad").unwrap();
+            assert_eq!(picked.app, "notepad.exe");
+            assert_eq!(picked.hwnd, 1);
+            let picked = pick_window_match(windows.clone(), "chrome.exe").unwrap();
+            assert_eq!(picked.hwnd, 3);
+            let picked = pick_window_match(windows.clone(), "code").unwrap();
+            assert_eq!(picked.hwnd, 4);
+            let picked = pick_window_match(windows.clone(), "Settings").unwrap();
+            assert_eq!(picked.hwnd, 3);
+            // Executable suffixes and prefix forms resolve to the same app.
+            let picked = pick_window_match(windows.clone(), "notepad.exe").unwrap();
+            assert_eq!(picked.hwnd, 1);
+            assert!(pick_window_match(windows, "zzqq no such window").is_err());
+            assert!(pick_window_match(Vec::new(), "notepad").is_err());
+        }
     }
 }
 
@@ -2124,8 +2182,9 @@ pub fn write_file(
 
 /// Launch an application by name. Installed apps, Start Menu shortcuts and
 /// Windows app registrations are checked first; a filesystem search for an
-/// executable runs only when nothing is registered. Ambiguous names are never
-/// resolved silently. See `finder::launch_application`.
+/// executable runs only when nothing is registered. The top-ranked match is
+/// chosen automatically; the user is not asked to pick one. See
+/// `finder::launch_application`.
 pub fn launch_application(name: &str) -> Result<String, String> {
     crate::finder::launch_application(name)
 }

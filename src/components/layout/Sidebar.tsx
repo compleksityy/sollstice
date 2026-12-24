@@ -57,12 +57,14 @@ export function Sidebar() {
   const newChat = useStore((s) => s.newChat);
   const openConversation = useStore((s) => s.openConversation);
   const deleteConversation = useStore((s) => s.deleteConversation);
+  const deleteAllConversations = useStore((s) => s.deleteAllConversations);
   const renameConversation = useStore((s) => s.renameConversation);
 
   const [filter, setFilter] = useState("");
   const [renaming, setRenaming] = useState<Conversation | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [deleting, setDeleting] = useState<Conversation | null>(null);
+  const [deletingAll, setDeletingAll] = useState(false);
 
   const groups = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -90,6 +92,11 @@ export function Sidebar() {
     await deleteConversation(id);
   };
 
+  const confirmDeleteAll = async () => {
+    setDeletingAll(false);
+    await deleteAllConversations();
+  };
+
   return (
     <aside className="flex w-[248px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
       <div className="px-3 pt-3 pb-2">
@@ -103,6 +110,18 @@ export function Sidebar() {
           <kbd className="ml-auto rounded border border-primary-foreground/20 px-1.5 py-0.5 font-mono text-[10px] opacity-70">
             Ctrl N
           </kbd>
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => setDeletingAll(true)}
+          disabled={conversations.length === 0}
+          className="mt-2 h-8 w-full justify-start gap-2 rounded-lg px-3 text-xs text-muted-foreground hover:text-destructive"
+          title="Delete every conversation on this PC (saved memories stay)"
+        >
+          <Trash2 className="size-3.5" />
+          <span>Delete all chats</span>
         </Button>
       </div>
 
@@ -269,6 +288,27 @@ export function Sidebar() {
           </form>
         </DialogContent>
       </Dialog>
+
+      {/* Delete all confirmation */}
+      <AlertDialog open={deletingAll} onOpenChange={setDeletingAll}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="font-display">Delete all chats?</AlertDialogTitle>
+            <AlertDialogDescription>
+              All {conversations.length} {conversations.length === 1 ? "conversation" : "conversations"} and their messages will be removed from this computer. This cannot be undone. Saved memories, desktop activity and settings are not affected.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep chats</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => void confirmDeleteAll()}
+              className="bg-destructive text-white hover:bg-destructive/90"
+            >
+              Delete all chats
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Delete confirmation */}
       <AlertDialog open={!!deleting} onOpenChange={(open) => !open && setDeleting(null)}>

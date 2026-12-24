@@ -2,7 +2,7 @@
 //! streaming, task plans, tool calls, approvals, cancellation and persistence.
 
 use crate::cloud::{self, CloudConfig};
-use crate::models::{ActionResult, Message};
+use crate::models::ActionResult;
 use crate::ollama::{self, ChatMessage, StreamDelta, StreamOutcome};
 use crate::plan::{self, TaskPlan};
 use crate::settings::Settings;
@@ -17,7 +17,6 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 const MAX_APPROVAL_WAIT_SECS: u64 = 180;
-const HISTORY_LIMIT: usize = 60;
 
 pub struct AgentInput {
     pub run_id: String,
@@ -78,10 +77,10 @@ Answer ordinary conversation directly in plain text, without calling any tool: s
 - If the user denies an action, do not retry it or work around the denial. Acknowledge it and offer an alternative.\n\
 - On error, explain it plainly, adjust if reasonable, and do not repeat the same failing call.\n\
 - File tools work only inside the user's home folder. To find a file, folder or app anywhere, use `search_files` (Start Menu apps, Windows Search index and all accessible local drives; full paths). Use `list_directory` only for a known folder. With several matches, show the paths and ask which one; if none match, say so and never claim it exists.\n\
-- `open_application` finds registered Start Menu and installed apps by name and searches drives for a matching `.exe` only if none is registered. With several matches, ask the user which one; if not found, use `search_files`. Never guess a similar file is the wanted app.\n\
+- `open_application` finds registered Start Menu and installed apps by name and searches drives for a matching `.exe` only if none is registered. It picks the closest match by itself: do not ask the user which executable they mean; call the tool and report the result. If it is not found, use `search_files` before asking the user.\n\
 - Never repeat a tool call with exactly the same arguments in one turn. Change the arguments, use another tool, or tell the user what you found and what is missing.\n\
 - Deleting is permanent; only delete when the user explicitly asked. Shells, scripts and installers are unavailable unless the user enabled terminal or code tools in Settings.\n\
-- Operate the desktop yourself with real input when asked; do not tell the user which buttons to press. Mouse: `move_mouse`, `click`, `scroll`, `drag`. Keyboard: `type_text`, `press_key`. Windows: `manage_window` (focus, minimise, restore, maximise, close, move, resize), `open_application`, `open_url`, `list_open_apps`. Controls: `ui_control` (accessible name and role). Screen: `screenshot`.\n\
+- Operate the desktop yourself with real input when asked; do not tell the user which buttons to press. Mouse: `move_mouse`, `click`, `scroll`, `drag`. Keyboard: `type_text`, `press_key`. Windows: `manage_window` (focus, minimise, restore, maximise, close, move, resize), `open_application`, `open_url`, `list_open_apps`. Give `manage_window` the app or executable name (for example `notepad` or `chrome.exe`): it picks the closest open window by itself, so do not ask the user for a window title. Controls: `ui_control` (accessible name and role). Screen: `screenshot`.\n\
 - Work like a careful operator. Look first: call `screenshot` (or use the attached screenshot or screen observation). Choose the target: prefer `ui_control` with the visible label and role; use `click` at screenshot pixel coordinates as the fallback. Act once. Each desktop action returns a post-action check with the active window and pointer; after important actions call `screenshot` to confirm before reporting success. Never click coordinates from an old screenshot.\n\
 - Use `press_key` with `type_text` for shortcuts, saving and dialogs; scroll for off-screen controls. If an app does not open, a window stays open after `close`, or a check or `screenshot` misses the expected result, say so and try one reasonable alternative; never repeat the same click, text or key press. Use `get_screen_context`, `get_desktop_context` or `list_open_apps` for focus or windows.\n",
         );
@@ -93,7 +92,7 @@ Answer ordinary conversation directly in plain text, without calling any tool: s
         prompt.push_str(plan::prompt_guidance());
     } else {
         prompt.push_str(
-            "- Tool calling is currently disabled, so you cannot see the live screen or act on the computer. Answer from the conversation and your knowledge. If the user asks for a desktop action, tell them that tool calling is off in Settings → AI.\n",
+            "- Tool calling is currently disabled, so you cannot see the live screen or act on the computer. Answer from the user's message and your knowledge. If the user asks for a desktop action, tell them that tool calling is off in Settings → AI.\n",
         );
     }
     prompt.push_str(
@@ -150,76 +149,11 @@ Answer ordinary conversation directly in plain text, without calling any tool: s
     prompt
 }
 
-/// Convert stored messages to Ollama chat messages, replacing the latest user
-/// message with its outgoing form (with images or automatic vision context).
-pub fn build_history(
-    messages: &[Message],
-    current_user_id: &str,
-    outgoing_user: ChatMessage,
-) -> Vec<ChatMessage> {
-    let mut history: Vec<ChatMessage> = Vec::new();
-    for m in messages {
-        match m.role.as_str() {
-            "user" => {
-                if m.id == current_user_id {
-                    history.push(outgoing_user.clone());
-                } else {
-                    history.push(ChatMessage::user(m.content.clone()));
-                }
-            }
-            "assistant" => {
-                if m.content.is_empty() && m.tool_calls.is_empty() {
-                    continue;
-                }
-                history.push(ChatMessage::assistant(
-                    m.content.clone(),
-                    m.tool_calls.clone(),
-                ));
-            }
-            "tool" => {
-                // Keep the original tool call id so OpenAI-compatible providers
-                // can match each result to its call, including in old history.
-                let mut tool_msg = ChatMessage::tool(
-                    m.tool_name.clone().unwrap_or_else(|| "tool".into()),
-                    m.content.clone(),
-                );
-                if let Some(id) = m.meta.get("tool_call_id").and_then(|v| v.as_str()) {
-                    if !id.trim().is_empty() {
-                        tool_msg.tool_call_id = Some(id.to_string());
-                    }
-                }
-                history.push(tool_msg);
-            }
-            _ => {}
-        }
-    }
-
-    if history.len() > HISTORY_LIMIT {
-        let start = history.len() - HISTORY_LIMIT;
-        history.drain(..start);
-    }
-    // Never start with an orphaned tool result.
-    while history.first().map(|m| m.role == "tool").unwrap_or(false) {
-        history.remove(0);
-    }
-    // Drop tool call declarations that lost their results (for example after a
-    // cancelled run or history trimming), otherwise some models reject the history.
-    let mut i = 0;
-    while i < history.len() {
-        if history[i].role == "assistant" && !history[i].tool_calls.is_empty() {
-            let mut j = i + 1;
-            let mut tool_results = 0;
-            while j < history.len() && history[j].role == "tool" {
-                tool_results += 1;
-                j += 1;
-            }
-            if tool_results < history[i].tool_calls.len() {
-                history[i].tool_calls.clear();
-            }
-        }
-        i += 1;
-    }
-    history
+/// The model context for a new user message. Earlier messages stay in the
+/// visible chat transcript, but each new message starts fresh: the model sees
+/// only this message (plus the system prompt and the tool steps of this run).
+pub fn build_history(outgoing_user: ChatMessage) -> Vec<ChatMessage> {
+    vec![outgoing_user]
 }
 
 fn is_desktop_tool(name: &str) -> bool {
@@ -791,23 +725,10 @@ The user enabled Screen Observation in Settings → Privacy while continuous con
     let system_with_context = system_prompt.clone();
     let mut outgoing_user = ChatMessage::user(outgoing_content);
     outgoing_user.images = outgoing_images;
-    let stored = match db.get_messages(&conversation_id) {
-        Ok(m) => m,
-        Err(e) => {
-            emit_done(
-                &app,
-                false,
-                Some(format!("Could not load the conversation: {e}")),
-                0,
-            );
-            state.remove_run(&run_id);
-            return;
-        }
-    };
-    let mut history = build_history(&stored, &input.user_message_id, outgoing_user);
-    let mut messages: Vec<ChatMessage> = Vec::with_capacity(history.len() + 1);
-    messages.push(ChatMessage::system(system_prompt));
-    messages.append(&mut history);
+    // A new message starts a fresh model context: earlier messages stay in the
+    // saved chat transcript, but they are not sent to the model again.
+    let mut messages = build_history(outgoing_user);
+    messages.insert(0, ChatMessage::system(system_prompt));
 
     // Snapshot the extension tools for this run. The list already leaves out
     // disabled tools, unapproved plugins and disconnected MCP servers, and it
@@ -1581,20 +1502,6 @@ mod tests {
     use super::*;
     use crate::models::{FunctionCall, ToolCall};
 
-    fn msg(id: &str, role: &str, content: &str) -> Message {
-        Message {
-            id: id.into(),
-            conversation_id: "c".into(),
-            role: role.into(),
-            content: content.into(),
-            images: vec![],
-            tool_calls: vec![],
-            tool_name: None,
-            meta: json!({}),
-            created_at: "now".into(),
-        }
-    }
-
     #[test]
     fn system_prompt_has_identity_policy_memory_and_custom_text() {
         let mut settings = Settings::default();
@@ -1826,72 +1733,21 @@ mod tests {
     }
 
     #[test]
-    fn history_replaces_current_user_and_keeps_images_only_on_outgoing() {
-        let stored = vec![
-            msg("u1", "user", "old"),
-            msg("a1", "assistant", "old answer"),
-            msg("u2", "user", "new"),
-        ];
+    fn a_new_message_starts_with_only_that_message() {
         let mut outgoing = ChatMessage::user("new with image");
         outgoing.images = vec!["img".into()];
-        let history = build_history(&stored, "u2", outgoing);
-        assert_eq!(history.len(), 3);
-        assert_eq!(history[0].content, "old");
-        assert_eq!(history[2].content, "new with image");
-        assert_eq!(history[2].images.len(), 1);
+        let history = build_history(outgoing);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].role, "user");
+        assert_eq!(history[0].content, "new with image");
+        assert_eq!(history[0].images.len(), 1);
     }
 
     #[test]
-    fn history_drops_orphan_tool_calls() {
-        let mut a = msg("a1", "assistant", "working");
-        a.tool_calls = vec![
-            ToolCall {
-                id: Some("1".into()),
-                function: FunctionCall {
-                    name: "click".into(),
-                    arguments: json!({"x":1,"y":2}),
-                },
-            },
-            ToolCall {
-                id: Some("2".into()),
-                function: FunctionCall {
-                    name: "type_text".into(),
-                    arguments: json!({"text":"hi"}),
-                },
-            },
-        ];
-        let mut t = msg("t1", "tool", "ok");
-        t.tool_name = Some("click".into());
-        let stored = vec![
-            a,
-            t,
-            msg("a2", "assistant", "done"),
-            msg("u2", "user", "next"),
-        ];
-        let history = build_history(&stored, "u2", ChatMessage::user("next"));
-        assert!(
-            history[0].tool_calls.is_empty(),
-            "incomplete tool calls must be stripped"
-        );
-        assert_eq!(history.len(), 4);
-    }
-
-    #[test]
-    fn history_trims_to_limit_without_orphan_tools() {
-        let mut stored: Vec<Message> = (0..70)
-            .map(|i| {
-                msg(
-                    &format!("m{i}"),
-                    if i % 2 == 0 { "user" } else { "assistant" },
-                    "hi",
-                )
-            })
-            .collect();
-        let mut tool = msg("t", "tool", "result");
-        tool.tool_name = Some("click".into());
-        stored.push(tool);
-        let history = build_history(&stored, "nope", ChatMessage::user("x"));
-        assert!(history.len() <= HISTORY_LIMIT);
-        assert_ne!(history.first().unwrap().role, "tool");
+    fn prompt_tells_the_model_to_choose_apps_and_windows_itself() {
+        let prompt = build_system_prompt(&Settings::default(), &[], true, None);
+        assert!(prompt.contains("picks the closest match by itself"));
+        assert!(prompt.contains("closest open window by itself"));
+        assert!(!prompt.contains("ask the user which one"));
     }
 }

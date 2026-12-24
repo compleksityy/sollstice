@@ -302,6 +302,18 @@ impl Database {
         Ok(())
     }
 
+    /// Delete every conversation and its messages. Saved memories, actions,
+    /// app usage, errors and settings stay.
+    pub fn delete_all_conversations(&self) -> Result<(), String> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM messages", [])
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM conversations", [])
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
     pub fn search_conversations(&self, query: &str) -> Result<Vec<Conversation>, String> {
         let q = query.trim();
         if q.is_empty() {
@@ -1012,6 +1024,34 @@ mod tests {
 
         db.delete_conversation(&c.id).unwrap();
         assert!(db.get_messages(&c.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_all_conversations_keeps_other_data() {
+        let db = Database::open_in_memory().unwrap();
+        let a = db.create_conversation(None).unwrap();
+        let b = db.create_conversation(Some("Second")).unwrap();
+        for c in [&a, &b] {
+            db.add_message(
+                &c.id,
+                "user",
+                "hello",
+                &[],
+                &[],
+                None,
+                &serde_json::json!({}),
+            )
+            .unwrap();
+        }
+        db.add_memory("Remember this", "fact", "user").unwrap();
+        db.log_action("click", "Clicked", true, "agent").unwrap();
+
+        db.delete_all_conversations().unwrap();
+        assert!(db.list_conversations().unwrap().is_empty());
+        assert!(db.get_messages(&a.id).unwrap().is_empty());
+        assert!(db.get_messages(&b.id).unwrap().is_empty());
+        assert_eq!(db.list_memories(None, None).unwrap().len(), 1);
+        assert_eq!(db.list_actions(10).unwrap().len(), 1);
     }
 
     #[test]

@@ -905,8 +905,6 @@ pub enum LaunchPlan {
         path: PathBuf,
         trusted_location: bool,
     },
-    /// Several applications or executables fit: the user must choose.
-    Ambiguous { label: String, options: Vec<String> },
     /// Nothing suitable was found anywhere searched.
     NotFound(String),
 }
@@ -1474,36 +1472,11 @@ fn compute_launch_plan(raw: &str) -> LaunchPlan {
     let words = query_words(name);
     let query_norm = normalize_name(name);
     let index = app_index(false);
-    let mut candidates = pick_app_candidates(&index, &words, &query_norm);
-    if !candidates.is_empty() {
-        let any_exact = candidates.iter().any(|(s, _)| *s >= 98);
-        if any_exact {
-            candidates.retain(|(s, _)| *s >= 98);
-        } else {
-            let top = candidates[0].0;
-            // Keep only close contenders: a clearly better match wins outright.
-            if candidates.len() > 1 && top - candidates[1].0 >= 14 {
-                candidates.truncate(1);
-            }
-        }
-        if candidates.len() == 1 {
-            return plan_for_entry(&candidates[0].1);
-        }
-        let options: Vec<String> = candidates
-            .iter()
-            .take(8)
-            .map(|(_, e)| {
-                format!(
-                    "{} — {}",
-                    e.name,
-                    describe_how(e.how.as_ref().unwrap_or(&LaunchHow::AppId(String::new())))
-                )
-            })
-            .collect();
-        return LaunchPlan::Ambiguous {
-            label: name.to_string(),
-            options,
-        };
+    let candidates = pick_app_candidates(&index, &words, &query_norm);
+    if let Some((_, best)) = candidates.first() {
+        // The list is already ranked (score, direct .exe targets, shorter
+        // names). Pick the closest match instead of asking the user to choose.
+        return plan_for_entry(best);
     }
 
     // Nothing registered: look for matching executables on the drives. These
@@ -1516,27 +1489,13 @@ fn compute_launch_plan(raw: &str) -> LaunchPlan {
     });
     if hits.is_empty() {
         return LaunchPlan::NotFound(format!(
-            "Sollstice could not find an application named “{name}”. Searched installed applications, Start Menu shortcuts and files on {} ({} folder(s) could not be accessed{}). Ask the user for the full path, or use search_files to look for a file.",
+            "Sollstice could not find an application named “{name}”. Searched installed applications, Start Menu shortcuts and files on {} ({} folder(s) could not be accessed{}). Try another name or use search_files to look for the program before asking the user for a path.",
             if drives.is_empty() { "the local drives".to_string() } else { drives.join(", ") },
             inaccessible,
             if limited { ", search limit reached" } else { "" }
         ));
     }
-    let top = hits[0].0;
-    if hits.len() > 1 && top - hits[1].0 < 12 && hits[0].1 != hits[1].1 {
-        // More than one plausible file: never pick one arbitrarily.
-        let strong: Vec<_> = hits.iter().filter(|(s, _)| top - *s < 12).collect();
-        if strong.len() > 1 {
-            return LaunchPlan::Ambiguous {
-                label: name.to_string(),
-                options: strong
-                    .iter()
-                    .take(8)
-                    .map(|(_, p)| p.to_string_lossy().to_string())
-                    .collect(),
-            };
-        }
-    }
+    // Take the closest hit (highest score, then shortest path).
     let path = hits[0].1.clone();
     let trusted_location = is_trusted_location(&path);
     LaunchPlan::FoundFile {
@@ -1702,21 +1661,13 @@ fn launch_how(how: &LaunchHow) -> Result<String, String> {
     }
 }
 
-/// Launch an application by name, registered identity or path. Never picks
-/// one of several matches on its own and never hides a missing application.
+/// Launch an application by name, registered identity or path. When several
+/// applications match, the closest match is launched; a missing application is
+/// still reported plainly.
 pub fn launch_application(name: &str) -> Result<String, String> {
     match launch_plan(name) {
         LaunchPlan::Blocked(msg) => Err(msg),
         LaunchPlan::NotFound(msg) => Err(msg),
-        LaunchPlan::Ambiguous { label, options } => Err(format!(
-            "More than one application matches “{label}”. Do not guess: ask the user which one they mean, then call open_application again with the full path. Matches:\n{}",
-            options
-                .iter()
-                .enumerate()
-                .map(|(i, o)| format!("{}. {}", i + 1, o))
-                .collect::<Vec<_>>()
-                .join("\n")
-        )),
         LaunchPlan::Installed { label, how, .. } => {
             launch_how(&how)?;
             Ok(format!("Opened {label}."))
@@ -2755,5 +2706,54 @@ mod tests {
         }
         assert_eq!(resolve_scope("all"), None);
         assert_eq!(resolve_scope(""), None);
+    }
+
+    #[test]
+    fn candidate_ranking_picks_the_verified_executable_first() {
+        let exe = PathBuf::from(r"C:\Program Files\Discord\Discord.exe");
+        let index = AppIndex {
+            built: SystemTime::now(),
+            entries: vec![
+                AppEntry {
+                    name: "Discord PTB".into(),
+                    source: "start-menu".into(),
+                    name_norm: normalize_name("Discord PTB"),
+                    how: Some(LaunchHow::Shortcut(PathBuf::from(
+                        r"C:\Start\Discord PTB.lnk",
+                    ))),
+                    extra: String::new(),
+                },
+                AppEntry {
+                    name: "Discord".into(),
+                    source: "registry".into(),
+                    name_norm: normalize_name("Discord"),
+                    how: Some(LaunchHow::Exe(exe.clone())),
+                    extra: String::new(),
+                },
+                AppEntry {
+                    name: "Discord".into(),
+                    source: "installed".into(),
+                    name_norm: normalize_name("Discord"),
+                    how: Some(LaunchHow::AppId("Discord.App".into())),
+                    extra: String::new(),
+                },
+            ],
+            start_menu_count: 1,
+            registered_count: 1,
+            source_note: String::new(),
+        };
+        let words = query_words("discord");
+        let norm = normalize_name("discord");
+        let candidates = pick_app_candidates(&index, &words, &norm);
+        assert!(
+            candidates.len() >= 2,
+            "both Discord variants remain candidates"
+        );
+        assert_eq!(candidates[0].1.name, "Discord");
+        assert_eq!(candidates[0].1.how, Some(LaunchHow::Exe(exe)));
+        // The launcher takes the first-ranked candidate directly instead of
+        // returning an ambiguity that would make the AI ask the user.
+        let plan = plan_for_entry(&candidates[0].1);
+        assert!(matches!(plan, LaunchPlan::Installed { .. }));
     }
 }
