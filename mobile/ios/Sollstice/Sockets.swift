@@ -86,7 +86,7 @@ final class EventSocket {
                     }
                 } catch {
                     if Task.isCancelled { break }
-                    self?.handleSocketEnded(socket, error: error)
+                    self.handleSocketEnded(socket, error: error)
                     break
                 }
             }

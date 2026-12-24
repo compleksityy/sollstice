@@ -681,7 +681,7 @@ final class AppState: ObservableObject {
     func startNewConversation() async {
         guard let api = client, isConnected else {
             selectedTab = .chat
-            await createConversationIfNeeded()
+            _ = await createConversationIfNeeded()
             return
         }
         guard !isStreaming else {

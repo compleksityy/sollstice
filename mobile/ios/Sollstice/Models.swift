@@ -291,7 +291,8 @@ struct OllamaModel: Decodable, Identifiable, Hashable {
         var parts: [String] = []
         if let p = parameterSize, !p.isEmpty { parts.append(p) }
         if let q = quantization, !q.isEmpty { parts.append(q) }
-        if let s = SollsticeFormat.bytes(size), !s.isEmpty { parts.append(s) }
+        let s = SollsticeFormat.bytes(size)
+        if !s.isEmpty { parts.append(s) }
         return parts.joined(separator: " · ")
     }
 }
