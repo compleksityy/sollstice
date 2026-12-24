@@ -1,0 +1,1325 @@
+/* Dynamic Island overlay window. The whole window is transparent; only the
+   island surfaces paint pixels. */
+
+html.overlay-window,
+html.overlay-window body,
+html.overlay-window #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent !important;
+}
+
+html.overlay-window body {
+  color: #f2efe9;
+  font-family: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.island-root {
+  --isl-ember: #e8925a;
+  --isl-ember-soft: rgba(232, 146, 90, 0.14);
+  --isl-text: #f2efe9;
+  --isl-muted: #959aa5;
+  --isl-line: rgba(255, 255, 255, 0.085);
+  --isl-line-strong: rgba(255, 255, 255, 0.14);
+  --isl-card: rgba(255, 255, 255, 0.04);
+  --isl-ok: #7fb58a;
+  --isl-err: #e07a72;
+  --isl-bg-1: rgba(22, 24, 30, 0.97);
+  --isl-bg-2: rgba(10, 11, 14, 0.985);
+
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  background: transparent;
+  color: var(--isl-text);
+  font-family: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  user-select: none;
+  -webkit-user-select: none;
+  /* Island opacity changes and the fullscreen hide/show glide instead of
+     jumping; the frontend drives opacity and transform through inline style. */
+  transform-origin: top center;
+  transition:
+    opacity 0.2s ease,
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.island-root *,
+.island-root *::before,
+.island-root *::after {
+  box-sizing: border-box;
+}
+
+/* Zero-specificity reset. A plain `.island-root button` rule outranks
+   single-class rules and used to erase the collapsed pill's background and
+   the secondary button surfaces. */
+.island-root :where(button) {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  outline: none;
+}
+
+.island-root :where(button:disabled) {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.island-root p {
+  margin: 0;
+}
+
+.island-ico {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  stroke-width: 1.9;
+}
+
+/* ---------------- Collapsed pill ---------------- */
+
+.island-collapsed-wrap {
+  position: absolute;
+  inset: 2px;
+}
+
+.island-collapsed {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: linear-gradient(180deg, var(--isl-bg-1), var(--isl-bg-2));
+  /* Inset only: the overlay window is barely larger than the pill, so an
+     outer blur gets clipped by the window edge and shows as a translucent
+     rectangular box around the pill. */
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.1) inset,
+    0 1px 0 rgba(255, 255, 255, 0.08) inset;
+  transition:
+    transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.2s ease;
+}
+
+.island-collapsed:hover {
+  transform: scale(1.05);
+  box-shadow:
+    0 0 0 1px rgba(232, 146, 90, 0.55) inset,
+    0 1px 0 rgba(255, 255, 255, 0.1) inset;
+}
+
+.island-collapsed:active {
+  transform: scale(0.97);
+}
+
+.island-collapsed.phase-listening,
+.island-collapsed.phase-transcribing {
+  box-shadow:
+    0 0 0 1.5px rgba(232, 146, 90, 0.85) inset,
+    inset 0 0 14px rgba(232, 146, 90, 0.24);
+}
+
+.island-collapsed.phase-speaking {
+  box-shadow:
+    0 0 0 1.5px rgba(127, 181, 138, 0.8) inset,
+    inset 0 0 14px rgba(127, 181, 138, 0.2);
+}
+
+.island-collapsed.phase-error {
+  box-shadow:
+    0 0 0 1.5px rgba(224, 122, 114, 0.85) inset;
+}
+
+.island-logo {
+  width: 64%;
+  height: 64%;
+  max-width: 38px;
+  max-height: 38px;
+  border-radius: 30%;
+  display: block;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.45));
+}
+
+.island-collapsed-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  border: 1.5px solid rgba(232, 146, 90, 0.6);
+  animation: island-ring 1.25s ease-out infinite;
+  pointer-events: none;
+}
+
+.island-live-dot,
+.island-err-dot,
+.island-cont-dot {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  border: 2px solid #0d0f13;
+  pointer-events: none;
+}
+
+.island-live-dot {
+  top: 5px;
+  right: 6px;
+  background: var(--isl-ember);
+  box-shadow: 0 0 8px rgba(232, 146, 90, 0.9);
+  animation: island-blink 0.9s ease-in-out infinite;
+}
+
+.island-err-dot {
+  top: 5px;
+  right: 6px;
+  background: var(--isl-err);
+}
+
+.island-cont-dot {
+  bottom: 4px;
+  right: 7px;
+  width: 7px;
+  height: 7px;
+  background: var(--isl-ok);
+}
+
+.island-mini-bars {
+  position: absolute;
+  left: 50%;
+  bottom: 3px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 9px;
+}
+
+.island-mini-bars i {
+  display: block;
+  width: 2.5px;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--isl-ok);
+  transform-origin: bottom;
+  animation: island-eq 0.7s ease-in-out infinite alternate;
+}
+
+.island-mini-bars i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.island-mini-bars i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+/* ---------------- Expanded panel ---------------- */
+
+.island-fit {
+  width: 100%;
+  padding: 3px;
+}
+
+.island-panel {
+  width: 100%;
+  overflow: hidden;
+  border-radius: 22px;
+  /* Query container for the compact-width header rule below. */
+  container-type: inline-size;
+  background:
+    radial-gradient(120% 90% at 12% -10%, rgba(232, 146, 90, 0.11), transparent 55%),
+    linear-gradient(180deg, var(--isl-bg-1), var(--isl-bg-2));
+  /* Inset only: an outer blur would be cut off by the window edges and show
+     as a translucent rectangular box behind the rounded panel. */
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.09) inset,
+    0 1px 0 rgba(255, 255, 255, 0.07) inset;
+  animation: island-pop 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* The header wraps its action group (status chips and window buttons) onto a
+   second row only when it does not fit next to a shortened brand: one chip in
+   the compact panel, or both chips at the standard width. */
+.island-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 9px 10px 8px 11px;
+  border-bottom: 1px solid var(--isl-line);
+}
+
+.island-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  /* Line breaking uses a 160 px basis so a single chip can stay on the row at
+     the standard width by shortening the status; a roomy row lets the brand
+     grow back to its content, keeping the hit area as wide as the text. */
+  flex: 1 1 160px;
+  max-width: max-content;
+  text-align: left;
+  border-radius: 10px;
+}
+
+.island-brand:hover .island-brand-text strong {
+  color: #fff;
+}
+
+.island-brand-logo {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  display: block;
+  flex: 0 0 auto;
+}
+
+.island-brand-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.15;
+}
+
+.island-brand-text strong {
+  font-family: "Space Grotesk Variable", "Space Grotesk", sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 0.15s ease;
+}
+
+.island-status {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--isl-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 200px;
+}
+
+.island-status .island-ico {
+  width: 11px;
+  height: 11px;
+}
+
+/* The status label is a flex item inside `.island-status`, so it needs its
+   own ellipsis to shorten instead of being clipped when the brand shrinks. */
+.island-status > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Compact panel (420 px window preset → 414 px panel; the standard 470 px
+   preset gives 464 px, so 430 px selects the compact size only): shorten the
+   status line so the header keeps its single row with the window buttons even
+   for the longest status text. Status chips still move the action group to a
+   second row when needed. */
+@container (max-width: 430px) {
+  .island-status {
+    max-width: 180px;
+  }
+}
+
+.island-mic-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-family: "JetBrains Mono Variable", "JetBrains Mono", monospace;
+  font-size: 9px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  border: 1px solid var(--isl-line);
+  color: var(--isl-muted);
+  background: rgba(255, 255, 255, 0.02);
+  transition:
+    color 0.2s ease,
+    border-color 0.2s ease,
+    background 0.2s ease;
+}
+
+.island-mic-pill .island-ico {
+  width: 11px;
+  height: 11px;
+}
+
+.island-mic-pill.on {
+  color: #ffd9bd;
+  border-color: rgba(232, 146, 90, 0.55);
+  background: var(--isl-ember-soft);
+}
+
+.island-mic-pill.on .island-ico {
+  color: var(--isl-ember);
+}
+
+.island-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.island-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--isl-muted);
+  border: 1px solid var(--isl-line);
+  background: rgba(255, 255, 255, 0.02);
+  white-space: nowrap;
+}
+
+.island-chip .island-ico {
+  width: 11px;
+  height: 11px;
+}
+
+.island-chip.cont {
+  color: #b9e0c1;
+  border-color: rgba(127, 181, 138, 0.4);
+  background: rgba(127, 181, 138, 0.1);
+}
+
+.island-chip.cont .island-ico {
+  animation: island-blink 1.6s ease-in-out infinite;
+}
+
+/* Screen observation and computer-control indicators */
+.island-chip.observe {
+  color: #ffd9bd;
+  border-color: rgba(232, 146, 90, 0.46);
+  background: rgba(232, 146, 90, 0.1);
+}
+
+.island-chip.observe .island-ico {
+  animation: island-blink 2.4s ease-in-out infinite;
+}
+
+.island-chip.paused {
+  color: var(--isl-muted);
+  border-color: var(--isl-line);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.island-chip.control {
+  color: #ffd9bd;
+  border-color: rgba(232, 146, 90, 0.55);
+  background: var(--isl-ember-soft);
+}
+
+.island-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  color: var(--isl-muted);
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.island-icon-btn:hover,
+.island-icon-btn.active {
+  background: rgba(255, 255, 255, 0.075);
+  color: var(--isl-text);
+}
+
+.island-icon-btn.active {
+  color: var(--isl-ember);
+}
+
+.island-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 11px 10px;
+}
+
+/* ---------------- Live transcription ---------------- */
+
+.island-live {
+  border-radius: 14px;
+  border: 1px solid rgba(232, 146, 90, 0.28);
+  background: linear-gradient(180deg, rgba(232, 146, 90, 0.085), rgba(232, 146, 90, 0.025));
+  padding: 9px 11px 10px;
+}
+
+.island-live.finalizing {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.island-live-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.island-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: "JetBrains Mono Variable", "JetBrains Mono", monospace;
+  font-size: 9.5px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #ffcfad;
+}
+
+.island-live-badge .island-ico {
+  width: 12px;
+  height: 12px;
+  color: var(--isl-ember);
+}
+
+.island-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--isl-ember);
+  box-shadow: 0 0 0 0 rgba(232, 146, 90, 0.6);
+  animation: island-pulse 1.5s ease-out infinite;
+}
+
+.island-partial {
+  font-size: 15px;
+  line-height: 1.4;
+  color: #fff;
+  letter-spacing: -0.005em;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.island-live-hint {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--isl-muted);
+}
+
+.island-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  border-radius: 1px;
+  background: var(--isl-ember);
+  animation: island-blink 1s steps(1) infinite;
+}
+
+/* ---------------- Equalizer ---------------- */
+
+.island-eq {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+  min-width: 30px;
+}
+
+.island-eq i {
+  display: block;
+  width: 2.5px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #ffb98a, var(--isl-ember));
+  transform-origin: center;
+  animation: island-eq 0.72s ease-in-out infinite alternate;
+}
+
+/* ---------------- Task ---------------- */
+
+.island-task {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border-radius: 13px;
+  border: 1px solid var(--isl-line);
+  background: var(--isl-card);
+  padding: 8px 10px;
+}
+
+.island-task.status-done {
+  border-color: rgba(127, 181, 138, 0.3);
+}
+
+.island-task.status-error,
+.island-task.status-denied {
+  border-color: rgba(224, 122, 114, 0.35);
+}
+
+.island-task-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--isl-ember);
+}
+
+.island-task.status-done .island-task-icon {
+  color: var(--isl-ok);
+}
+
+.island-task.status-error .island-task-icon,
+.island-task.status-denied .island-task-icon {
+  color: var(--isl-err);
+}
+
+.island-task-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.island-task-label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--isl-muted);
+  font-family: "JetBrains Mono Variable", "JetBrains Mono", monospace;
+}
+
+.island-task-label code {
+  font-family: inherit;
+  font-size: 10.5px;
+  letter-spacing: 0;
+  text-transform: none;
+  color: #ffd0b0;
+  background: rgba(232, 146, 90, 0.12);
+  border: 1px solid rgba(232, 146, 90, 0.25);
+  border-radius: 5px;
+  padding: 0 4px;
+}
+
+.island-task-text p {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: #d6d3cd;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* ---------------- Error ---------------- */
+
+.island-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border-radius: 13px;
+  border: 1px solid rgba(224, 122, 114, 0.38);
+  background: rgba(224, 122, 114, 0.085);
+  padding: 9px 9px 9px 10px;
+}
+
+.island-error-ico {
+  color: var(--isl-err);
+  margin-top: 2px;
+}
+
+.island-error-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.island-error-body p {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #f6dedb;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.island-error-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+/* ---------------- Calm notice (not an error) ---------------- */
+
+.island-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border-radius: 13px;
+  border: 1px solid var(--isl-line);
+  background: var(--isl-card);
+  padding: 9px 9px 9px 10px;
+}
+
+.island-notice > .island-ico {
+  flex: none;
+  margin-top: 2px;
+  color: var(--isl-muted);
+}
+
+.island-notice p {
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--isl-text);
+  overflow-wrap: anywhere;
+}
+
+/* ---------------- Response ---------------- */
+
+.island-response {
+  border-radius: 13px;
+  border: 1px solid var(--isl-line);
+  background: var(--isl-card);
+  padding: 8px 10px 9px;
+}
+
+.island-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.island-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: "JetBrains Mono Variable", "JetBrains Mono", monospace;
+  font-size: 9.5px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #ffd0b0;
+}
+
+.island-writing {
+  color: var(--isl-muted);
+  letter-spacing: 0.04em;
+}
+
+.island-speaking-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: "JetBrains Mono Variable", "JetBrains Mono", monospace;
+  font-size: 9px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #b9e0c1;
+}
+
+.island-speaking-tag .island-eq i {
+  background: linear-gradient(180deg, #b9e0c1, var(--isl-ok));
+}
+
+.island-command {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 5px !important;
+  font-size: 11.5px;
+  color: var(--isl-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.island-command span {
+  flex: 0 0 auto;
+  font-family: "JetBrains Mono Variable", "JetBrains Mono", monospace;
+  font-size: 9px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #ffd0b0;
+}
+
+.island-response-text {
+  font-size: 13px;
+  line-height: 1.5;
+  color: #e9e6e0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.island-response-text.full {
+  -webkit-line-clamp: unset;
+  display: block;
+  max-height: 130px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.island-response-text.streaming {
+  color: #f7f4ef;
+}
+
+/* ---------------- Thinking / idle / speaking ---------------- */
+
+.island-thinking,
+.island-speaking,
+.island-idle-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-radius: 13px;
+  border: 1px solid var(--isl-line);
+  background: var(--isl-card);
+  padding: 9px 10px;
+  font-size: 12px;
+  color: #d6d3cd;
+}
+
+.island-thinking .island-command {
+  flex-basis: 100%;
+  margin-bottom: 0 !important;
+}
+
+.island-thinking-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 12px;
+}
+
+.island-thinking-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--isl-ember);
+  animation: island-thinking 1.1s ease-in-out infinite;
+}
+
+.island-thinking-dots i:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.island-thinking-dots i:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+.island-speaking {
+  border-color: rgba(127, 181, 138, 0.3);
+  background: rgba(127, 181, 138, 0.07);
+}
+
+.island-speaking .island-eq {
+  height: 18px;
+}
+
+.island-speaking .island-eq i {
+  background: linear-gradient(180deg, #c4e8cb, var(--isl-ok));
+}
+
+.island-idle-note .island-ico {
+  color: var(--isl-ok);
+}
+
+.island-idle-note p {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---------------- Context & history ---------------- */
+
+.island-context {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 9px;
+  text-align: left;
+  color: var(--isl-muted);
+  transition: background 0.15s ease;
+}
+
+.island-context:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--isl-text);
+}
+
+.island-context-title {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #ddd9d2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.island-context-meta {
+  margin-left: auto;
+  flex: 0 0 auto;
+  font-family: "JetBrains Mono Variable", "JetBrains Mono", monospace;
+  font-size: 9.5px;
+  color: var(--isl-muted);
+}
+
+.island-history {
+  border-radius: 13px;
+  border: 1px solid var(--isl-line);
+  background: rgba(0, 0, 0, 0.22);
+  padding: 7px;
+}
+
+.island-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 2px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 250px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.island-history-item {
+  border-radius: 9px;
+  padding: 6px 8px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.island-history-item.user {
+  background: rgba(232, 146, 90, 0.07);
+  border-color: rgba(232, 146, 90, 0.18);
+}
+
+.island-history-who {
+  display: block;
+  margin-bottom: 1px;
+  font-family: "JetBrains Mono Variable", "JetBrains Mono", monospace;
+  font-size: 8.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--isl-muted);
+}
+
+.island-history-item.user .island-history-who {
+  color: #ffd0b0;
+}
+
+.island-history-item p {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #d9d6d0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.island-empty {
+  padding: 8px 6px;
+  font-size: 11.5px;
+  color: var(--isl-muted);
+}
+
+/* ---------------- Footer controls ---------------- */
+
+/* Buttons keep their single row; the shortcut hint moves to its own
+   right-aligned line when it does not fit beside them (compact size, longer
+   button sets such as Interrupt + Stop task, or longer custom shortcuts)
+   and shortens with an ellipsis only if one line is still too narrow. */
+.island-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  padding-top: 1px;
+}
+
+.island-controls-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.island-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #e3dfd9;
+  border: 1px solid var(--isl-line-strong);
+  background: rgba(255, 255, 255, 0.045);
+  white-space: nowrap;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    transform 0.12s ease;
+}
+
+.island-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.island-btn:active {
+  transform: scale(0.97);
+}
+
+.island-btn.primary {
+  color: #21140a;
+  font-weight: 600;
+  border-color: transparent;
+  background: linear-gradient(180deg, #f0a271, #e08a52);
+  box-shadow: 0 3px 10px rgba(232, 146, 90, 0.25);
+}
+
+.island-btn.primary:hover {
+  background: linear-gradient(180deg, #f5ae82, #e6955f);
+}
+
+.island-error-actions .island-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.island-hint {
+  font-size: 11px;
+  color: var(--isl-muted);
+}
+
+.island-shortcuts {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: "JetBrains Mono Variable", "JetBrains Mono", monospace;
+  font-size: 9px;
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.34);
+  white-space: nowrap;
+}
+
+/* ---------------- Motion ---------------- */
+
+.island-spin {
+  animation: island-spin 1s linear infinite;
+}
+
+@keyframes island-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes island-eq {
+  0% {
+    transform: scaleY(0.28);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes island-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@keyframes island-ring {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 0;
+  }
+}
+
+@keyframes island-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(232, 146, 90, 0.55);
+  }
+  80%,
+  100% {
+    box-shadow: 0 0 0 6px rgba(232, 146, 90, 0);
+  }
+}
+
+@keyframes island-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes island-thinking {
+  0%,
+  80%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  40% {
+    transform: translateY(-3px);
+    opacity: 1;
+  }
+}
+
+/* Animation preference from Settings → Island */
+.island-root[data-anim="subtle"] {
+  transition-duration: 0.12s;
+}
+
+.island-root[data-anim="subtle"] .island-panel {
+  animation-duration: 0.14s;
+}
+
+.island-root[data-anim="subtle"] .island-collapsed {
+  transition-duration: 0.1s;
+}
+
+.island-root[data-anim="off"] {
+  transition: none !important;
+}
+
+.island-root[data-anim="off"] *,
+.island-root[data-anim="off"] *::before,
+.island-root[data-anim="off"] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+.island-anim-off .island-collapsed,
+.island-anim-off .island-collapsed * {
+  animation: none !important;
+  transition: none !important;
+}
+
+.island-root[data-anim="off"] .island-eq i,
+.island-anim-off .island-mini-bars i {
+  transform: scaleY(0.7);
+  opacity: 0.85;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .island-root,
+  .island-root *,
+  .island-root *::before,
+  .island-root *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* ---------------- Task plan ---------------- */
+
+.island-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-radius: 13px;
+  border: 1px solid var(--isl-line);
+  background: var(--isl-card);
+  padding: 8px 10px;
+}
+
+.island-plan.status-completed {
+  border-color: rgba(127, 181, 138, 0.3);
+}
+
+.island-plan.status-failed,
+.island-plan.status-stopped {
+  border-color: rgba(224, 122, 114, 0.35);
+}
+
+.island-plan-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.island-plan-goal {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #ece9e3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.island-plan-count {
+  flex: 0 0 auto;
+  font-family: "JetBrains Mono Variable", "JetBrains Mono", monospace;
+  font-size: 10px;
+  color: var(--isl-muted);
+}
+
+.island-plan-bar {
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.island-plan-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--isl-ember);
+  transition: width 0.25s ease;
+}
+
+.island-plan.status-completed .island-plan-bar i {
+  background: var(--isl-ok);
+}
+
+.island-plan-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.island-plan-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #d6d3cd;
+}
+
+.island-plan-steps li.step-done {
+  color: var(--isl-muted);
+}
+
+.island-plan-steps li.step-failed {
+  color: var(--isl-err);
+}
+
+.island-plan-steps li.step-skipped {
+  color: var(--isl-muted);
+  text-decoration: line-through;
+}
+
+.island-plan-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--isl-muted);
+}
+
+.island-plan-steps li.step-in_progress .island-plan-mark {
+  color: var(--isl-ember);
+}
+
+.island-plan-steps li.step-done .island-plan-mark {
+  color: var(--isl-ok);
+}
+
+.island-plan-steps li.step-failed .island-plan-mark {
+  color: var(--isl-err);
+}
+
+.island-plan-mark .island-ico {
+  width: 12px;
+  height: 12px;
+}
+
+.island-plan-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.7;
+}
+
+.island-plan-step-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

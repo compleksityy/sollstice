@@ -1,0 +1,81 @@
+name: Bug report
+description: Report something in Sollstice that does not work as expected.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Do not include API keys, MCP tokens, passwords, private conversation text or screenshots with personal content. For security problems, read SECURITY.md in the repository and do not open a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: Sollstice version or commit
+      description: The release version, or the commit hash if you run from source.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: For example Windows 11 24H2 x64.
+      placeholder: "Windows 11 24H2 x64"
+    validations:
+      required: true
+  - type: input
+    id: ollama
+    attributes:
+      label: Ollama version
+      description: Output of `ollama --version`.
+      placeholder: "0.40.25"
+    validations:
+      required: false
+  - type: input
+    id: model
+    attributes:
+      label: Model name
+      description: The chat or vision model selected when the bug happened.
+      placeholder: "qwen3-vl:2b-instruct-q4_K_M"
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What did you do before the problem appeared?
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. See ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Relevant log lines or screenshots. Remove personal content, API keys and tokens first.
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I removed API keys, tokens, passwords and personal content from logs and screenshots.
+          required: true
+        - label: This is not a public security report; I will follow SECURITY.md for security issues.
+          required: true

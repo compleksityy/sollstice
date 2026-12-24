@@ -1,0 +1,94 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+dist-ssr/
+build/
+*.tsbuildinfo
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.ppk
+*.jks
+*.keystore
+*.kdbx
+*.ovpn
+*.gpg
+id_rsa*
+id_ed25519*
+.npmrc
+.netrc
+.pypirc
+.aws/
+.ssh/
+.azure/
+.kube/
+.docker/
+.password-store/
+.freebuff/
+
+# Credential files and local secrets
+credentials.json
+*credentials*.json
+*.credentials
+secrets.json
+secret*.json
+token*.json
+
+# Local app data and settings
+settings.json
+!docs/settings.example.json
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+data/
+screenshots/
+.cloud-attachments/
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Temp
+tmp/
+.cache/
+
+# Mobile app — in development, not published in this repository yet.
+# The iPhone app source, Xcode project, build script and iOS CI workflow are
+# kept in the local working copy and are excluded until they are ready.
+/mobile/
+/mobile/build/
+.github/workflows/ios-ipa.yml
+*.ipa
+DerivedData/
+xcuserdata/
+*.xcuserdata/
+*.xcuserstate
+*.mobileprovision
+*.p8
+AuthKey_*.p8
+mobile.json

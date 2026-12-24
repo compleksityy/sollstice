@@ -1,0 +1,108 @@
+{
+  "general": {
+    "display_name": "",
+    "theme": "dark",
+    "onboarding_complete": true
+  },
+  "ai": {
+    "ollama_url": "http://127.0.0.1:11434",
+    "model": "qwen3-vl:2b-instruct-q4_K_M",
+    "vision_model": "",
+    "utility_model": "",
+    "provider": "ollama",
+    "cloud_base_url": "https://api.openai.com/v1",
+    "cloud_model": "",
+    "cloud_share_memory": false,
+    "cloud_share_context": false,
+    "context_enabled": true,
+    "context_include_apps": true,
+    "context_include_elements": false,
+    "temperature": 0.6,
+    "num_ctx": 8192,
+    "max_steps": 8,
+    "stream": true,
+    "tool_calling": true,
+    "system_prompt": ""
+  },
+  "privacy": {
+    "allow_screen_capture": true,
+    "hide_window_on_capture": true,
+    "save_screenshots": false,
+    "observe_screen_continuous": false,
+    "observe_interval_secs": 5,
+    "confirm_clicks": true,
+    "confirm_typing": true,
+    "confirm_launch": true,
+    "confirm_files": true,
+    "auto_allow_permissions": false
+  },
+  "voice": {
+    "stt_provider": "local",
+    "stt_model": "large-v3-turbo",
+    "tts_provider": "windows",
+    "tts_enabled": true,
+    "dictation_enabled": true,
+    "voice_name": "",
+    "rate": 0,
+    "speed": 1.0,
+    "volume": 100,
+    "auto_speak": false,
+    "voice_only_mode": false,
+    "wake_word_enabled": false,
+    "wake_word": "hey sollstice",
+    "wake_auto_send": false,
+    "vad_silence_ms": 1200,
+    "vad_confidence": 0.25,
+    "vad_max_seconds": 15,
+    "gemini_model": "gemini-3.8-flash-tts",
+    "gemini_voice": "Kore",
+    "gemini_style": "",
+    "openai_api_key": "",
+    "openai_base_url": "https://api.openai.com/v1",
+    "openai_tts_model": "gpt-4o-mini-tts",
+    "openai_tts_voice": "alloy",
+    "openai_stt_model": "whisper-1"
+  },
+  "shortcuts": {
+    "hold_to_talk": "Ctrl+Alt",
+    "continuous_conversation": "Ctrl+Win",
+    "open_island": "Ctrl+Alt+Space",
+    "interrupt": "Ctrl+Alt+X",
+    "toggle_mic": "Ctrl+Alt+Shift+M",
+    "stop_task": "Ctrl+Alt+Shift+S",
+    "open_history": "Ctrl+Alt+H"
+  },
+  "overlay": {
+    "enabled": true,
+    "position": "top-center",
+    "monitor": "primary",
+    "size": "standard",
+    "opacity": 96,
+    "animations": "full",
+    "always_on_top": true,
+    "auto_collapse": true,
+    "auto_collapse_seconds": 8,
+    "launch_at_startup": false,
+    "startup_view": "island"
+  },
+  "memory": {
+    "enabled": true,
+    "auto_extract": true,
+    "max_injected": 12,
+    "track_app_usage": true
+  },
+  "tools": {
+    "terminal_enabled": false,
+    "code_execution_enabled": false
+  },
+  "plugins": {
+    "plugins": {},
+    "mcp_servers": []
+  },
+  "mobile": {
+    "enabled": false,
+    "port": 48321,
+    "bind_mode": "tailscale",
+    "bind_addr": ""
+  }
+}

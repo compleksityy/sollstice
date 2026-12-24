@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 100" width="500" height="100" fill="none" role="img" aria-label="Sollstice">
+  <title>Sollstice</title>
+  <g stroke="#F2EFE9" stroke-width="16" stroke-linecap="butt" stroke-linejoin="round">
+  <path d="M48 16H16V41H48V76H16"/>
+  <path d="M76 16H108V76H76Z"/>
+  <path d="M136 16V76H168"/>
+  <path d="M196 16V76H228"/>
+  <path d="M288 16H256V41H288V76H256"/>
+  <path d="M316 16H350M333 16V76"/>
+  <path d="M378 16V76"/>
+  <path d="M438 16H406V76H438"/>
+  <path d="M482 16H466V76H482M466 46H478"/>
+  </g>
+</svg>

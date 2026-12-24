@@ -1,0 +1,14 @@
+{
+  "id": "example-notes",
+  "name": "Example Notes",
+  "version": "1.0.0",
+  "description": "A small example plugin. It keeps short notes in a local file and lets Sollstice list, add and clear them. It also registers a custom command and two settings.",
+  "author": "Sollstice examples",
+  "protocol": 1,
+  "min_sollstice_version": "0.1.0",
+  "entry": {
+    "command": "node",
+    "args": ["plugin.mjs"]
+  },
+  "permissions": ["files", "context.read"]
+}

@@ -1,0 +1,45 @@
+Sollstice
+Copyright 2026 Sollstice contributors
+
+This product includes software and assets from third parties. The overview
+below is not a licence and does not replace the full licence texts shipped
+with each dependency. See docs/CREDITS.md and docs/DEPENDENCIES.md for details.
+
+Interface components
+--------------------
+- shadcn/ui (https://ui.shadcn.com/) — MIT License.
+  Components in src/components/ui were generated from the shadcn registry and
+  restyled for Sollstice.
+- Magic UI (https://magicui.design/) — MIT License.
+  Blur Fade and Shimmer Button components in src/components/ui.
+- Aceternity UI (https://ui.aceternity.com/) — free component licence (not MIT).
+  Spotlight component in src/components/ui/spotlight.tsx, used as a subtle
+  background on the welcome screen. Free components may be used in end
+  products but may not be redistributed as a component library or template.
+- React Bits (https://reactbits.dev/) — MIT License with Commons Clause.
+  Spotlight Card (src/components/SpotlightCard.tsx). The Commons Clause
+  prohibits selling the component itself; it is used inside Sollstice only.
+- Lucide (https://lucide.dev/) — ISC License. Icons via lucide-react.
+
+Fonts (bundled through @fontsource packages, SIL Open Font License 1.1)
+----------------------------------------------------------------------
+- Inter, by Rasmus Andersson
+- Space Grotesk, by Florian Karsten
+- JetBrains Mono, by JetBrains
+
+Rust crates and npm packages
+----------------------------
+Sollstice depends on open-source Rust crates and npm packages listed in
+src-tauri/Cargo.lock and package-lock.json. Their licence texts are available
+from their respective authors and repositories. Major dependencies include
+Tauri (MIT OR Apache-2.0), rusqlite (MIT), reqwest (MIT OR Apache-2.0),
+xcap (MIT OR Apache-2.0), image (MIT OR Apache-2.0), windows-sys (MIT OR
+Apache-2.0), React (MIT), Vite (MIT), Tailwind CSS (MIT), Radix UI (MIT),
+Zustand (MIT), react-markdown (MIT) and remark-gfm (MIT).
+
+Ollama, Metis and third-party names
+-----------------------------------
+Sollstice talks to Ollama over its public HTTP API and downloads models through
+Ollama. Ollama is a separate project and is not bundled with Sollstice.
+Metis is a separate product. Sollstice is an independent implementation and is
+not affiliated with, sponsored by or endorsed by Metis or its owners.
