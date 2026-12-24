@@ -81,11 +81,14 @@ tmp/
 # signing artefacts stay ignored.
 /mobile/build/
 *.ipa
+*.xcarchive
 DerivedData/
 xcuserdata/
 *.xcuserdata/
 *.xcuserstate
 *.mobileprovision
 *.p8
+*.p12
+*.cer
 AuthKey_*.p8
 mobile.json
