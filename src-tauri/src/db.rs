@@ -1106,11 +1106,12 @@ mod tests {
             .unwrap();
         assert_eq!(db.list_actions(10).unwrap().len(), 1);
 
-        let mut settings = Settings::default();
-        settings.voice.openai_api_key = "sk-secret".into();
+        let settings = Settings::default();
         let export = db.export_json(&settings).unwrap();
         let text = serde_json::to_string(&export).unwrap();
-        assert!(!text.contains("sk-secret"));
+        // Speech API keys live in Windows Credential Manager, never in settings
+        // or exports.
+        assert!(!text.contains("api_key"));
         assert!(!text.contains("secret-image"));
         assert!(text.contains("Remember this"));
 

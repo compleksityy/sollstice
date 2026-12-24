@@ -1,9 +1,10 @@
 //! Local secret storage.
 //!
-//! The Gemini API key is kept in the Windows Credential Manager (a generic
-//! credential scoped to the current Windows user), not in `settings.json`.
-//! The key is never returned in full to the UI: only "configured" and a short
-//! hint (last four characters) are exposed.
+//! The Gemini key, the optional OpenAI-compatible speech provider key and the
+//! optional cloud AI key are kept in the Windows Credential Manager (a generic
+//! credential per secret, scoped to the current Windows user), not in
+//! `settings.json`. Keys are never returned in full to the UI: only
+//! "configured" and a short hint (last four characters) are exposed.
 
 pub const TARGET: &str = "Sollstice";
 /// Shared credential target used by the oldest builds before the rebrand.
@@ -11,6 +12,8 @@ pub const LEGACY_TARGET: &str = "Sitem";
 /// Prefix of the per-secret targets used before the rebrand.
 pub const LEGACY_PREFIX: &str = "Sitem";
 pub const GEMINI_KEY_NAME: &str = "gemini_api_key";
+/// Optional OpenAI-compatible speech provider key (used for cloud STT and TTS).
+pub const OPENAI_KEY_NAME: &str = "openai_api_key";
 /// Optional cloud AI provider key. Stored under the same credential target,
 /// so the key never appears in settings.json, exports or logs.
 pub const CLOUD_KEY_NAME: &str = "cloud_api_key";
@@ -280,6 +283,67 @@ pub fn clear_gemini_key() -> Result<SecretStatus, String> {
     Ok(SecretStatus::default())
 }
 
+/// Validate an OpenAI-compatible speech provider key without echoing it.
+pub fn clean_voice_provider_key(raw: &str) -> Result<String, String> {
+    let key = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    if key.is_empty() {
+        return Err("Paste the speech provider's API key first.".into());
+    }
+    if key.len() > 400 || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(
+            "That does not look like an API key. Paste the key exactly as the provider shows it."
+                .into(),
+        );
+    }
+    Ok(key.to_string())
+}
+
+pub fn store_openai_key(raw: &str) -> Result<SecretStatus, String> {
+    let key = clean_voice_provider_key(raw)?;
+    platform::set(OPENAI_KEY_NAME, &key)?;
+    Ok(SecretStatus {
+        configured: true,
+        hint: Some(hint_for(&key)),
+    })
+}
+
+pub fn openai_key() -> Result<Option<String>, String> {
+    platform::get(OPENAI_KEY_NAME)
+}
+
+pub fn openai_status() -> SecretStatus {
+    match openai_key() {
+        Ok(Some(key)) if !key.trim().is_empty() => SecretStatus {
+            configured: true,
+            hint: Some(hint_for(&key)),
+        },
+        _ => SecretStatus {
+            configured: false,
+            hint: None,
+        },
+    }
+}
+
+pub fn clear_openai_key() -> Result<SecretStatus, String> {
+    platform::delete(OPENAI_KEY_NAME)?;
+    Ok(SecretStatus::default())
+}
+
+/// Move an API key that an older build stored in `settings.json` into Windows
+/// Credential Manager. Returns `true` when the legacy value was stored. An
+/// existing saved key wins, so a stale legacy value never replaces it.
+pub fn adopt_legacy_openai_key(raw: &str) -> Result<bool, String> {
+    if raw.trim().is_empty() {
+        return Ok(false);
+    }
+    if openai_status().configured {
+        return Ok(false);
+    }
+    let key = clean_voice_provider_key(raw)?;
+    platform::set(OPENAI_KEY_NAME, &key)?;
+    Ok(true)
+}
+
 pub fn clean_cloud_api_key(raw: &str) -> Result<String, String> {
     let key = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
     if key.is_empty() {
@@ -412,6 +476,21 @@ mod tests {
     }
 
     #[test]
+    fn speech_provider_keys_are_validated_and_trimmed() {
+        assert_eq!(
+            clean_voice_provider_key("  sk-test-key  ").unwrap(),
+            "sk-test-key"
+        );
+        assert_eq!(
+            clean_voice_provider_key("\"sk-quoted\"").unwrap(),
+            "sk-quoted"
+        );
+        assert!(clean_voice_provider_key("").is_err());
+        assert!(clean_voice_provider_key("has space").is_err());
+        assert!(clean_voice_provider_key(&"x".repeat(500)).is_err());
+    }
+
+    #[test]
     fn mcp_tokens_are_validated_and_trimmed() {
         assert_eq!(clean_mcp_token("  tok_abc123  ").unwrap(), "tok_abc123");
         assert_eq!(clean_mcp_token("\"tok-quoted\"").unwrap(), "tok-quoted");
@@ -459,6 +538,10 @@ mod tests {
         assert_eq!(
             credential_target(GEMINI_KEY_NAME),
             "Sollstice:gemini_api_key"
+        );
+        assert_eq!(
+            credential_target(OPENAI_KEY_NAME),
+            "Sollstice:openai_api_key"
         );
         assert_eq!(credential_target(CLOUD_KEY_NAME), "Sollstice:cloud_api_key");
         assert_eq!(

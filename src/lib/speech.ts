@@ -211,13 +211,13 @@ function normalizedBrowserLabel(label: string): string {
   );
 }
 
-async function findBrowserInputId(deviceName: string): Promise<string | null> {
+async function findBrowserDeviceId(kind: "audioinput" | "audiooutput", deviceName: string): Promise<string | null> {
   const wanted = normalizedLabel(deviceName);
   if (!wanted || !navigator.mediaDevices?.enumerateDevices) return null;
   try {
     const devices = await navigator.mediaDevices.enumerateDevices();
     const matches = devices
-      .filter((device) => device.kind === "audioinput" && device.deviceId)
+      .filter((device) => device.kind === kind && device.deviceId)
       .map((device) => ({
         deviceId: device.deviceId,
         virtual: /^\s*(default|communications)\s*-\s*/i.test(device.label),
@@ -229,6 +229,20 @@ async function findBrowserInputId(deviceName: string): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+async function findBrowserInputId(deviceName: string): Promise<string | null> {
+  return findBrowserDeviceId("audioinput", deviceName);
+}
+
+/**
+ * Match a Windows Core Audio render endpoint friendly name (from the Rust
+ * output list) to the browser's audio-output deviceId. The browser labels
+ * outputs the same way as inputs, so the same normalisation applies. Returns
+ * `null` when the device is gone or the browser cannot list it.
+ */
+export async function findBrowserOutputId(deviceName: string): Promise<string | null> {
+  return findBrowserDeviceId("audiooutput", deviceName);
 }
 
 function streamDeviceId(stream: MediaStream): string {

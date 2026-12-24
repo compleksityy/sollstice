@@ -119,7 +119,7 @@ pub fn tool_catalog(settings: &Settings) -> Vec<ToolSpec> {
         ToolSpec { name: "run_command", group: "Terminal", description: "Run a shell command in the home folder (25 s limit).", approval: "always", enabled: settings.tools.terminal_enabled, note: if settings.tools.terminal_enabled { Some("Arbitrary commands with your user rights") } else { Some("Turned off in Settings → Intelligence") } },
         ToolSpec { name: "run_code", group: "Code", description: "Run a short PowerShell, Python or JavaScript snippet (25 s limit).", approval: "always", enabled: settings.tools.code_execution_enabled, note: if settings.tools.code_execution_enabled { Some("Arbitrary code with your user rights") } else { Some("Turned off in Settings → Intelligence") } },
         ToolSpec { name: "system_info", group: "System", description: "OS, CPU count, display size and Sollstice version.", approval: "none", enabled: true, note: None },
-        ToolSpec { name: "remember", group: "Memory", description: "Save a durable fact, preference or instruction.", approval: "none", enabled: settings.memory.enabled, note: if settings.memory.enabled { None } else { Some("Memory is off") } },
+        ToolSpec { name: "remember", group: "Memory", description: "Save a durable preference or instruction when the user asks to remember it.", approval: "none", enabled: settings.memory.enabled, note: if settings.memory.enabled { None } else { Some("Memory is off") } },
         ToolSpec { name: "search_memory", group: "Memory", description: "Search saved long-term memories.", approval: "none", enabled: settings.memory.enabled, note: if settings.memory.enabled { None } else { Some("Memory is off") } },
         ToolSpec { name: "update_plan", group: "Agent", description: "Create or update the step-by-step task plan.", approval: "none", enabled: true, note: None },
     ];
@@ -338,7 +338,7 @@ pub fn tool_definitions(settings: &Settings) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "remember",
-                "description": "Save a durable fact or preference about the user to long-term memory for future conversations. No approval needed.",
+                "description": "Save a durable preference or instruction when the user explicitly asks you to remember it. Do not call this for ordinary questions, code answers or general facts. No approval needed.",
                 "parameters": {
                     "type": "object",
                     "properties": {

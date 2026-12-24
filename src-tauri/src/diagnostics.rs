@@ -750,95 +750,252 @@ pub async fn run(app: &AppHandle, state: &AppState) -> DiagnosticsReport {
 
     checks.push(context_check(&settings));
 
-    // Voice and microphone.
-    let voice_status = voice::status(&state.data_dir).await;
-    if voice_status.local_tts_available && voice_status.local_stt_available {
+    // Voice: speech recognition, microphone, output device and text-to-speech.
+    let voice_status = voice::status(&state.data_dir, &settings).await;
+    if voice_status.local_tts_available {
         checks.push(check(
             "voice-local",
             "Voice",
-            "Local Windows speech",
+            "Local Windows voices (TTS)",
             if voice_status.voices.is_empty() { "warn" } else { "ok" },
             if voice_status.voices.is_empty() {
-                "Windows speech is present, but no voices were listed.".to_string()
+                "Windows is present, but no local SAPI voices were listed for Local Windows text-to-speech."
+                    .to_string()
             } else {
                 format!(
-                    "{} local voice(s) available. Dictation uses the offline Windows recogniser.",
+                    "{} local voice(s) available for offline Local Windows text-to-speech. Speech recognition uses Local Whisper or an OpenAI-compatible endpoint.",
                     voice_status.voices.len()
                 )
             },
             if voice_status.voices.is_empty() {
-                Some("Open Windows Settings → Time & language → Speech and add a voice, then restart Sollstice.")
+                Some("Install a Windows voice in Windows Settings → Time & language → Speech, or choose Gemini or the OpenAI-compatible text-to-speech provider in Voice settings.")
             } else {
                 None
             },
-            "local",
-        ));
-        let inputs = voice::list_audio_inputs(&state.data_dir).await;
-        let selected_id = settings.voice.input_device_id.trim();
-        let selected = inputs.devices.iter().find(|d| d.id == selected_id);
-        let default_name = inputs
-            .default_name
-            .clone()
-            .unwrap_or_else(|| "Windows default".into());
-        let (mic_status, mic_detail, mic_fix): (&str, String, String) = if inputs.devices.is_empty()
-        {
-            (
-                "warn",
-                format!(
-                    "No active microphone was listed. {}. Connect a microphone or headset, then refresh the list in Voice settings.",
-                    inputs.detail.clone().unwrap_or_else(|| "Windows returned an empty device list".into())
-                ),
-                "Connect a microphone or headset, open Voice settings and use Refresh microphones or Test microphone.".into(),
-            )
-        } else if !selected_id.is_empty() && selected.is_none() {
-            (
-                "warn",
-                format!(
-                    "The saved microphone is not connected. Sollstice falls back to the Windows default microphone ({default_name}) for Local Whisper, cloud speech, the Windows recogniser and wake-word listening. Reconnect the saved device or choose another microphone in Voice settings."
-                ),
-                "Open Voice settings and choose a connected microphone, or select Windows default.".into(),
-            )
-        } else if let Some(device) = selected {
-            (
-                "ok",
-                format!(
-                    "Selected microphone: {}. Sollstice uses it for Local Whisper, cloud speech, the Windows recogniser and wake-word listening. Use Test microphone in Voice settings to check the live input level.",
-                    device.name
-                ),
-                "If no sound is detected: check that the microphone is not muted and that Windows Settings → Privacy & security → Microphone lets desktop apps use it.".into(),
-            )
-        } else {
-            (
-                "ok",
-                format!(
-                    "Using the Windows default microphone ({default_name}). Pick a specific microphone in Voice settings if needed; Test microphone shows the live input level."
-                ),
-                "If no sound is detected: check that the microphone is not muted and that Windows Settings → Privacy & security → Microphone lets desktop apps use it.".into(),
-            )
-        };
-        checks.push(check(
-            "microphone",
-            "Voice",
-            "Microphone and dictation",
-            mic_status,
-            mic_detail,
-            Some(&mic_fix),
             "local",
         ));
     } else {
         checks.push(check(
             "voice-local",
             "Voice",
-            "Local Windows speech",
-            "error",
+            "Local Windows voices (TTS)",
+            "off",
             voice_status
                 .detail
                 .clone()
-                .unwrap_or_else(|| "Local speech is not available on this system.".into()),
-            Some("Install the Windows speech components (Settings → Time & language → Speech) or configure a cloud voice provider in Voice settings."),
+                .unwrap_or_else(|| "Local Windows voices are not available on this system.".into()),
+            Some(
+                "Choose Gemini or the OpenAI-compatible text-to-speech provider in Voice settings.",
+            ),
             "local",
         ));
     }
+
+    let inputs = voice::list_audio_inputs(&state.data_dir).await;
+    let selected_id = settings.voice.input_device_id.trim();
+    let selected = inputs.devices.iter().find(|d| d.id == selected_id);
+    let default_name = inputs
+        .default_name
+        .clone()
+        .unwrap_or_else(|| "no microphone listed".into());
+    let (mic_status, mic_detail, mic_fix): (&str, String, String) = if inputs.devices.is_empty() {
+        (
+            "warn",
+            format!(
+                "No active microphone was listed. {}. Connect a microphone or headset, then refresh the list in Voice settings. Local Whisper and the OpenAI-compatible endpoint need a microphone that Windows allows desktop apps to use.",
+                inputs
+                    .detail
+                    .clone()
+                    .unwrap_or_else(|| "Windows returned an empty device list".into())
+            ),
+            "Connect a microphone or headset, open Voice settings and use Refresh microphones or Test microphone. Check Windows Settings → Privacy & security → Microphone if permission was denied.".into(),
+        )
+    } else if !selected_id.is_empty() && selected.is_none() {
+        (
+            "warn",
+            format!(
+                "The saved microphone is not connected. Sollstice falls back to the Windows default microphone ({default_name}) for Local Whisper, the OpenAI-compatible endpoint and wake-word listening. Reconnect the saved device or choose another microphone in Voice settings."
+            ),
+            "Open Voice settings and choose a connected microphone, or select Windows default.".into(),
+        )
+    } else if let Some(device) = selected {
+        (
+            "ok",
+            format!(
+                "Selected microphone: {}. Sollstice uses it for Local Whisper, the OpenAI-compatible endpoint, continuous conversation and wake-word listening. Use Test microphone in Voice settings to check the live input level.",
+                device.name
+            ),
+            "If no sound is detected: check that the microphone is not muted and that Windows Settings → Privacy & security → Microphone lets desktop apps use it.".into(),
+        )
+    } else {
+        (
+            "ok",
+            format!(
+                "Using the Windows default microphone ({default_name}). Pick a specific microphone in Voice settings if needed; Test microphone shows the live input level."
+            ),
+            "If no sound is detected: check that the microphone is not muted and that Windows Settings → Privacy & security → Microphone lets desktop apps use it.".into(),
+        )
+    };
+    checks.push(check(
+        "microphone",
+        "Voice",
+        "Microphone input",
+        mic_status,
+        mic_detail,
+        Some(&mic_fix),
+        "local",
+    ));
+
+    let outputs = voice::list_audio_outputs(&state.data_dir).await;
+    let chosen_output = settings.voice.output_device_id.trim();
+    let selected_output = outputs.devices.iter().find(|d| d.id == chosen_output);
+    let default_output_name = outputs
+        .default_name
+        .clone()
+        .unwrap_or_else(|| "no output device listed".into());
+    let (out_status, out_detail, out_fix): (&str, String, String) = if outputs.devices.is_empty() {
+        (
+            "warn",
+            format!(
+                "No active speakers or headphones were listed. {}. Speech can be generated but cannot be played until an output device is connected.",
+                outputs
+                    .detail
+                    .clone()
+                    .unwrap_or_else(|| "Windows returned an empty output device list".into())
+            ),
+            "Connect speakers or headphones, then use Refresh speakers in Voice settings. Check the Windows volume mixer and that the output is not muted.".into(),
+        )
+    } else if !chosen_output.is_empty() && selected_output.is_none() {
+        (
+            "warn",
+            format!(
+                "The saved output device is not connected. Sollstice plays all speech through the Windows default output ({default_output_name}) and returns to the saved output when it reconnects. If you cannot hear replies, check that this default device has speakers or headphones connected and is not muted."
+            ),
+            "Open Voice settings and choose a connected output device, or select Windows default output.".into(),
+        )
+    } else if let Some(device) = selected_output {
+        (
+            "ok",
+            format!(
+                "Selected output: {}. Every text-to-speech provider plays through this device. If you cannot hear replies, check the saved volume and the Windows volume mixer.",
+                device.name
+            ),
+            "Open Voice settings → Speakers and headphones and use Test voice to confirm playback.".into(),
+        )
+    } else {
+        (
+            "ok",
+            format!(
+                "Using the Windows default output ({default_output_name}) for every text-to-speech provider. If you cannot hear replies, the default output may have no speakers or headphones connected; pick a specific device in Voice settings."
+            ),
+            "Open Voice settings → Speakers and headphones, pick the device you listen with, and press Test voice.".into(),
+        )
+    };
+    checks.push(check(
+        "speaker",
+        "Voice",
+        "Speakers and headphones",
+        out_status,
+        out_detail,
+        Some(&out_fix),
+        "local",
+    ));
+
+    checks.push(check(
+        "speech-volume",
+        "Voice",
+        "Speech volume",
+        if settings.voice.volume == 0 {
+            "warn"
+        } else {
+            "ok"
+        },
+        if settings.voice.volume == 0 {
+            "Speech volume is 0%, so every spoken reply is silent.".to_string()
+        } else {
+            format!(
+                "Speech volume is {}% of the output level for every text-to-speech provider.",
+                settings.voice.volume
+            )
+        },
+        if settings.voice.volume == 0 {
+            Some("Raise Volume in Voice settings → Providers & speech output.")
+        } else {
+            None
+        },
+        "local",
+    ));
+
+    match settings.voice.stt_provider.as_str() {
+        "openai" => {
+            let configured = secrets::openai_status().configured;
+            let base = settings.voice.openai_base_url.trim();
+            let model = settings.voice.openai_stt_model.trim();
+            let ready = configured && !base.is_empty() && !model.is_empty();
+            let detail = if !configured {
+                "The OpenAI-compatible speech endpoint is selected, but no API key is saved in Windows Credential Manager.".to_string()
+            } else if base.is_empty() {
+                "The OpenAI-compatible speech endpoint is selected, but the base URL is empty."
+                    .to_string()
+            } else if model.is_empty() {
+                "The OpenAI-compatible speech endpoint is selected, but the transcription model is empty.".to_string()
+            } else {
+                format!(
+                    "OpenAI-compatible speech recognition is selected ({base}, model {model}). Recordings leave this PC to reach that endpoint."
+                )
+            };
+            checks.push(check(
+                "stt-provider",
+                "Voice",
+                "Speech recognition provider",
+                if ready { "ok" } else { "error" },
+                detail,
+                if ready {
+                    None
+                } else {
+                    Some("Open Voice settings → Speech to text, save the speech endpoint API key, base URL and model, or switch to Local Whisper.")
+                },
+                "cloud",
+            ));
+        }
+        _ => {
+            let engine = state
+                .stt_engine
+                .status(&state.data_dir, &settings.voice.stt_model)
+                .await;
+            let model_installed = engine
+                .models
+                .iter()
+                .any(|m| m.id == settings.voice.stt_model && m.installed);
+            let ready = engine.engine_installed && engine.vad_installed && model_installed;
+            checks.push(check(
+                "stt-provider",
+                "Voice",
+                "Speech recognition provider",
+                if ready { "ok" } else { "error" },
+                if ready {
+                    format!(
+                        "Local Whisper is selected and installed ({}). Speech recognition runs offline on this PC.",
+                        settings.voice.stt_model
+                    )
+                } else {
+                    format!(
+                        "Local Whisper is selected, but it is not fully installed: {}",
+                        engine.detail.clone().unwrap_or_else(|| {
+                            "the engine, voice activity helper or selected model is missing".into()
+                        })
+                    )
+                },
+                if ready {
+                    None
+                } else {
+                    Some("Open Voice settings → Speech to text and download the Local Whisper engine and model, or choose an OpenAI-compatible endpoint.")
+                },
+                "local",
+            ));
+        }
+    }
+
     match settings.voice.tts_provider.as_str() {
         "gemini" => {
             let configured = secrets::gemini_status().configured;
@@ -848,34 +1005,34 @@ pub async fn run(app: &AppHandle, state: &AppState) -> DiagnosticsReport {
                 "Text-to-speech provider",
                 if configured { "ok" } else { "error" },
                 if configured {
-                    "Gemini TTS is selected and an API key is saved. Speech audio is generated in the cloud and needs internet access."
+                    "Gemini TTS is selected and an API key is saved in Windows Credential Manager. Speech audio is generated in the cloud and needs internet access."
                 } else {
                     "Gemini TTS is selected, but no Gemini API key is saved."
                 },
                 if configured {
                     None
                 } else {
-                    Some("Add a Gemini API key in Voice settings, or choose Local Windows voices.")
+                    Some("Add a Gemini API key in Voice settings, or choose Local Windows voices or the OpenAI-compatible provider.")
                 },
                 "cloud",
             ));
         }
         "openai" => {
-            let configured = !settings.voice.openai_api_key.trim().is_empty();
+            let configured = secrets::openai_status().configured;
             checks.push(check(
                 "tts-provider",
                 "Voice",
                 "Text-to-speech provider",
                 if configured { "ok" } else { "error" },
                 if configured {
-                    "The OpenAI-compatible speech provider is selected and uses internet access."
+                    "The OpenAI-compatible speech provider is selected and its API key is saved in Windows Credential Manager. It uses internet access."
                 } else {
-                    "The OpenAI-compatible speech provider is selected, but no API key is set."
+                    "The OpenAI-compatible speech provider is selected, but no API key is saved in Windows Credential Manager."
                 },
                 if configured {
                     None
                 } else {
-                    Some("Add the provider key in Voice settings, or choose Local Windows voices.")
+                    Some("Save the provider API key in Voice settings, or choose Local Windows voices or Gemini.")
                 },
                 "cloud",
             ));
@@ -884,12 +1041,47 @@ pub async fn run(app: &AppHandle, state: &AppState) -> DiagnosticsReport {
             "tts-provider",
             "Voice",
             "Text-to-speech provider",
-            "ok",
-            "Local Windows voices. Speech never leaves this PC.",
-            None,
+            if voice_status.local_tts_available && !voice_status.voices.is_empty() {
+                "ok"
+            } else {
+                "warn"
+            },
+            if voice_status.local_tts_available && !voice_status.voices.is_empty() {
+                "Local Windows voices are selected. Speech never leaves this PC."
+            } else {
+                "Local Windows voices are selected, but no local SAPI voices are available."
+            },
+            if voice_status.local_tts_available && !voice_status.voices.is_empty() {
+                None
+            } else {
+                Some("Choose Gemini or the OpenAI-compatible provider in Voice settings.")
+            },
             "local",
         )),
     }
+
+    let last_speech_error = state.tts_error();
+    checks.push(check(
+        "tts-last-error",
+        "Voice",
+        "Last speech playback",
+        if last_speech_error.is_some() {
+            "warn"
+        } else {
+            "ok"
+        },
+        match &last_speech_error {
+            Some(error) => format!("The last spoken reply failed: {error}"),
+            None => "No speech playback failure has been recorded since Sollstice started.".to_string(),
+        },
+        if last_speech_error.is_some() {
+            Some("Open Voice settings → Test the voice. Check the selected output device, speech volume and, for cloud providers, the API key, then try again.")
+        } else {
+            None
+        },
+        "local",
+    ));
+
     let gemini = secrets::gemini_status();
     checks.push(check(
         "gemini-key",
@@ -900,6 +1092,21 @@ pub async fn run(app: &AppHandle, state: &AppState) -> DiagnosticsReport {
             "A Gemini key is saved in Windows Credential Manager.".to_string()
         } else {
             "No Gemini key is saved. It is only needed for Gemini voice features, not for chat."
+                .to_string()
+        },
+        None,
+        "cloud-optional",
+    ));
+    let openai_key = secrets::openai_status();
+    checks.push(check(
+        "openai-key",
+        "Voice",
+        "OpenAI-compatible speech API key (optional)",
+        if openai_key.configured { "ok" } else { "off" },
+        if openai_key.configured {
+            "An OpenAI-compatible speech provider key is saved in Windows Credential Manager.".to_string()
+        } else {
+            "No OpenAI-compatible speech provider key is saved. It is only needed when that speech provider is selected."
                 .to_string()
         },
         None,
@@ -1037,7 +1244,7 @@ pub async fn run(app: &AppHandle, state: &AppState) -> DiagnosticsReport {
         tools: catalog,
         local_services: vec![
             "Ollama chat, vision and memory extraction (127.0.0.1)".into(),
-            "Windows speech recognition and local voices".into(),
+            "Local Whisper speech recognition and Windows voices (offline)".into(),
             "SQLite database, memories and action log".into(),
             "Desktop context and UI Automation (read-only, on demand)".into(),
             "Plugins and local MCP servers (separate processes, only when you enable them)".into(),

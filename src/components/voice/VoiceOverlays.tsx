@@ -69,7 +69,7 @@ export function PushToTalkPanel() {
 export function ListeningPill() {
   const isListening = useStore((s) => s.isListening);
   const page = useStore((s) => s.page);
-  const provider = useStore((s) => s.settings?.voice.stt_provider ?? "windows");
+  const provider = useStore((s) => s.settings?.voice.stt_provider ?? "local");
   if (!isListening || page === "voice") return null;
   return (
     <div
@@ -83,7 +83,7 @@ export function ListeningPill() {
       </span>
       <span className="font-medium">Listening…</span>
       <span className="text-xs text-muted-foreground">
-        {provider === "windows" ? "Speak now. Sollstice stops when you pause." : "Speak now, then wait for the transcription."}
+        {provider === "openai" ? "Speak now, then wait for the transcription." : "Speak now. Sollstice stops when you pause."}
       </span>
     </div>
   );

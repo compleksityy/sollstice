@@ -37,7 +37,9 @@ pub struct AppState {
     pub runs: Mutex<HashMap<String, RunHandle>>,
     pub approvals: Mutex<HashMap<String, PendingApproval>>,
     pub tts: Mutex<Option<TtsHandle>>,
-    pub stt: crate::stt::SttManager,
+    /// Last speech output failure reported by the interface or backend, shown
+    /// in Diagnostics. Cleared on the next successful spoken utterance.
+    pub last_tts_error: Mutex<Option<String>>,
     /// Running plugin processes and MCP connections.
     pub plugins: PluginManager,
     /// Local Whisper speech-to-text engine (warm server + model installer).
@@ -66,7 +68,7 @@ impl AppState {
             runs: Mutex::new(HashMap::new()),
             approvals: Mutex::new(HashMap::new()),
             tts: Mutex::new(None),
-            stt: crate::stt::SttManager::new(),
+            last_tts_error: Mutex::new(None),
             model_cache: Mutex::new(HashMap::new()),
             observation: crate::observation::ObservationMemory::new(),
         }
@@ -162,7 +164,21 @@ impl AppState {
         self.mobile.stop_blocking();
         self.plugins.close_all();
         self.stt_engine.kill_now();
-        self.stt.shutdown_blocking();
+    }
+
+    /// Remember the latest speech output failure for Diagnostics.
+    pub fn set_tts_error(&self, message: Option<String>) {
+        *self
+            .last_tts_error
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = message;
+    }
+
+    pub fn tts_error(&self) -> Option<String> {
+        self.last_tts_error
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// Remove a finished run. A poisoned lock never panics the caller: the

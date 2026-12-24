@@ -523,8 +523,9 @@ export function Onboarding() {
                 Talk to Sollstice. Hear it answer.
               </h1>
               <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted-foreground">
-                Local speech uses the voices and recogniser built into Windows, so it works offline. You can switch to an
-                OpenAI-compatible provider later in Voice settings.
+                Local speech uses Local Whisper for speech to text and the voices built into Windows for text to speech, so it works
+                offline. Local Whisper needs a one-time engine and model download in Voice settings; you can use an
+                OpenAI-compatible endpoint instead.
               </p>
 
               <div className="mt-5 grid gap-2.5 sm:grid-cols-3">
@@ -532,7 +533,11 @@ export function Onboarding() {
                   <Mic className="size-4 text-ember" />
                   <p className="mt-2 text-[13px] font-medium">Speech to text</p>
                   <p className="mt-0.5 text-[11.5px] leading-relaxed text-muted-foreground">
-                    {voiceStatus?.local_stt_available ? "Local Windows recogniser ready" : "Needs Windows speech recogniser"}
+                    {draft.voice.stt_provider === "openai"
+                      ? "OpenAI-compatible endpoint · set up in Voice settings"
+                      : voiceStatus?.local_stt_available
+                        ? "Local Whisper ready"
+                        : "Local Whisper needs setup in Voice settings"}
                   </p>
                 </div>
                 <div className="rounded-xl border border-border/80 bg-card/60 p-3.5">
@@ -561,7 +566,7 @@ export function Onboarding() {
                 </Row>
                 <Row
                   title="Listen for a wake word"
-                  description="Optional. Sollstice listens in short local passes and opens the chat when it hears the phrase. It pauses while it is replying."
+                  description="Optional. Sollstice listens in short passes with the chosen microphone and opens the chat when it hears the phrase. It pauses while it is replying."
                 >
                   <Switch
                     checked={draft.voice.wake_word_enabled}
@@ -583,9 +588,9 @@ export function Onboarding() {
                       className="h-9 max-w-xs"
                     />
                     <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
-                      Start and stop wake listening from the Voice page. Recognition quality depends on your microphone and
-                      installed Windows speech language. The phrase is checked after each recognition pass, not by a dedicated
-                      low-power keyword chip.
+                      Start and stop wake listening from the Voice page. It uses Local Whisper or your OpenAI-compatible endpoint
+                      and the microphone chosen in Voice settings. The phrase is checked after each listening pass, not by a
+                      dedicated low-power keyword chip.
                     </p>
                   </div>
                 )}

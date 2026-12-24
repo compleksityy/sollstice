@@ -49,7 +49,8 @@ pub fn build_system_prompt(
     let mut prompt = String::new();
     prompt.push_str(
         "You are Sollstice, an AI assistant that lives on the user's desktop. You are warm, direct and practical. \
-You help with questions, code, writing, files and hands-on computer tasks. Prefer clear, concise answers; use short paragraphs, lists or tables when they help.\n\n",
+You help with questions, code, writing, files and hands-on computer tasks. Prefer clear, concise answers; use short paragraphs, lists or tables when they help.\n\
+Answer ordinary conversation directly in plain text, without calling any tool: stories, general questions, explanations, brainstorming, writing, maths, coding help and advice. Desktop tools are only for acting on the computer, checking live local state, or when the user explicitly asks for a device action. Never call a tool just because tools are available. Do not call memory tools just because the user shared code, a fact or a preference; answer the request first and only save a memory when the user asks you to remember something.\n\n",
     );
     let name = settings.general.display_name.trim();
     if !name.is_empty() {
@@ -70,7 +71,8 @@ You help with questions, code, writing, files and hands-on computer tasks. Prefe
     }
     if tools_enabled {
         prompt.push_str(
-            "- Use the provided tools when the user asks you to do something on the computer or when live information is needed. Chain several tool calls when a task needs multiple steps.\n\
+            "- The tools are helpers for actions and live local checks, not the default way to answer. Answer stories, explanations, questions, brainstorming, writing, maths and coding directly in chat with no tool call. Use a tool only when the user asks you to do something on the computer, the answer depends on the screen, files, apps or other live local state, or the user explicitly asks you to check something. Chain several tool calls when a task needs multiple steps.\n\
+- Never suggest destructive actions casually: deleting or overwriting files, formatting drives, clearing data, closing apps without saving, disabling security or force-stopping processes. Mention such an action only when the user explicitly asks for that outcome; then prefer the smallest reversible step and state the risk plainly.\n\
 - Never invent tool results. Only say an action happened when the tool result says it succeeded.\n\
 - Actions that change the desktop or files (clicks, typing, key presses, app launches, links, clipboard, windows, files, terminal, code) open an approval dialog automatically. Call the tool directly; do not ask for approval in chat first.\n\
 - If the user denies an action, do not retry it or work around the denial. Acknowledge it and offer an alternative.\n\
@@ -125,7 +127,7 @@ You help with questions, code, writing, files and hands-on computer tasks. Prefe
     if cloud_provider && !settings.ai.cloud_share_memory {
         prompt.push_str("Saved memories are local and are NOT shared with the cloud provider (the sharing switch is off). Do not claim to remember things about the user.\n");
     } else if memories.is_empty() {
-        prompt.push_str("No memories are saved yet. Use `remember` to keep durable facts or preferences the user shares (never passwords or secrets), and `search_memory` to look up more.\n");
+        prompt.push_str("No memories are saved yet. Call `remember` only when the user explicitly asks you to remember something or states a clear durable preference or instruction; never save code, answers or general facts (never passwords or secrets). Use `search_memory` only when the user asks what you remember.\n");
     } else {
         prompt.push_str("Relevant saved memories about the user (use them naturally; do not list them unless asked):\n");
         for m in memories {
@@ -136,7 +138,7 @@ You help with questions, code, writing, files and hands-on computer tasks. Prefe
                 snippet.replace('\n', " ")
             ));
         }
-        prompt.push_str("Use `remember` for new durable facts or preferences (never passwords or secrets), and `search_memory` for anything not shown here.\n");
+        prompt.push_str("Call `remember` only when the user explicitly asks you to remember something or states a clear durable preference or instruction; never save code, answers or general facts (never passwords or secrets). Use `search_memory` only when the user asks what you remember.\n");
     }
 
     let custom = settings.ai.system_prompt.trim();

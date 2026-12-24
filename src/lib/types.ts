@@ -67,8 +67,8 @@ export interface PrivacySettings {
 export type TtsProvider = "windows" | "openai" | "gemini";
 
 export interface VoiceSettings {
-  /** "local" = bundled Whisper engine, "windows" = System.Speech, "openai" = cloud. */
-  stt_provider: "local" | "windows" | "openai";
+  /** "local" = bundled Whisper engine (offline default), "openai" = OpenAI-compatible endpoint. */
+  stt_provider: "local" | "openai";
   /** Local Whisper model id: "large-v3-turbo" or "small". */
   stt_model: string;
   tts_provider: TtsProvider;
@@ -78,6 +78,8 @@ export interface VoiceSettings {
   dictation_enabled: boolean;
   /** Windows Core Audio endpoint ID of the chosen microphone. Empty follows the Windows default; a missing device falls back to the default. */
   input_device_id: string;
+  /** Windows Core Audio endpoint ID of the chosen speakers or headphones for every TTS provider. Empty follows the Windows default; a missing device falls back to the default. */
+  output_device_id: string;
   voice_name: string;
   /** Windows SAPI rate, -10..10. */
   rate: number;
@@ -93,14 +95,12 @@ export interface VoiceSettings {
   wake_auto_send: boolean;
   /** VAD: silence before an utterance is finished (ms). */
   vad_silence_ms: number;
-  /** VAD: minimum recogniser confidence accepted as speech (0..1). */
-  vad_confidence: number;
   /** VAD: hard cap for one spoken utterance (seconds). */
   vad_max_seconds: number;
   gemini_model: string;
   gemini_voice: string;
   gemini_style: string;
-  openai_api_key: string;
+  /** Base URL of the OpenAI-compatible speech provider. Its API key lives only in Windows Credential Manager. */
   openai_base_url: string;
   openai_tts_model: string;
   openai_tts_voice: string;
@@ -535,15 +535,6 @@ export interface OverlayGeometry {
   visible: boolean;
 }
 
-export interface SttEvent {
-  type: "ready" | "partial" | "final" | "empty" | "error" | "idle";
-  text?: string;
-  confidence?: number;
-  error?: string;
-  lowConfidence?: boolean;
-  provisional?: boolean;
-}
-
 export interface TtsBeginEvent {
   id: string;
   provider: string;
@@ -856,6 +847,22 @@ export interface AudioInputDevice {
 /** Microphones available for voice input, plus the current Windows default. */
 export interface AudioInputs {
   devices: AudioInputDevice[];
+  default_id: string | null;
+  default_name: string | null;
+  /** Why the list is empty: non-Windows platform or a helper error. */
+  detail: string | null;
+}
+
+/** One active Windows speaker or headphone output with its stable Core Audio endpoint ID. */
+export interface AudioOutputDevice {
+  id: string;
+  name: string;
+  is_default: boolean;
+}
+
+/** Speakers and headphones available for speech output, plus the current Windows default. */
+export interface AudioOutputs {
+  devices: AudioOutputDevice[];
   default_id: string | null;
   default_name: string | null;
   /** Why the list is empty: non-Windows platform or a helper error. */

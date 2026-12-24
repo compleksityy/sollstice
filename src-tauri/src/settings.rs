@@ -1,9 +1,9 @@
 //! Persistent application settings.
 //!
-//! Settings live in `<app data>/settings.json`. API keys for Gemini are kept
-//! in Windows Credential Manager (see `secrets.rs`); an optional legacy
-//! OpenAI-compatible key can still be present from earlier versions, so the
-//! file is written atomically and never logged.
+//! Settings live in `<app data>/settings.json`. API keys never live here: the
+//! Gemini key, the OpenAI-compatible speech provider key and the optional cloud
+//! AI key are kept in Windows Credential Manager (see `secrets.rs`). A key left
+//! in an older settings file is moved to Credential Manager and removed on load.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -227,8 +227,9 @@ pub fn snap_observe_interval(secs: u32) -> u32 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoiceSettings {
-    /// "local" (local Whisper engine, recommended), "windows" (offline SAPI
-    /// fallback) or "openai" (OpenAI-compatible endpoint).
+    /// "local" (local Whisper engine, offline default) or "openai"
+    /// (OpenAI-compatible endpoint). Older files that name the removed Windows
+    /// speech provider are migrated to "local".
     pub stt_provider: String,
     /// Speech-recognition model for the selected provider. Local Whisper:
     /// "large-v3-turbo" (best accuracy) or "small" (lighter). The OpenAI STT
@@ -245,6 +246,10 @@ pub struct VoiceSettings {
     /// the Windows default input. A missing device falls back to the default
     /// without clearing this preference.
     pub input_device_id: String,
+    /// Windows Core Audio endpoint ID of the chosen speakers or headphones for
+    /// every TTS provider. Empty follows the Windows default output. A missing
+    /// device falls back to the default without clearing this preference.
+    pub output_device_id: String,
     pub voice_name: String,
     /// Windows SAPI rate, -10..10.
     pub rate: i32,
@@ -260,8 +265,6 @@ pub struct VoiceSettings {
     pub wake_auto_send: bool,
     /// Voice activity detection: silence before an utterance is finished.
     pub vad_silence_ms: u32,
-    /// Minimum recogniser confidence (0.0..1.0) accepted as speech.
-    pub vad_confidence: f32,
     /// Hard cap for one spoken utterance, in seconds.
     pub vad_max_seconds: u32,
     /// Gemini TTS model. Defaults to the quality-first Gemini 3.8 Flash TTS;
@@ -270,8 +273,8 @@ pub struct VoiceSettings {
     pub gemini_voice: String,
     /// Optional short style hint (turn-level acting/pacing).
     pub gemini_style: String,
-    /// Optional. Only used when an OpenAI-compatible provider is selected.
-    pub openai_api_key: String,
+    /// Base URL of the optional OpenAI-compatible speech provider. Its API key
+    /// lives only in Windows Credential Manager (`secrets.rs`).
     pub openai_base_url: String,
     pub openai_tts_model: String,
     pub openai_tts_voice: String,
@@ -379,6 +382,7 @@ impl Default for VoiceSettings {
             tts_enabled: true,
             dictation_enabled: true,
             input_device_id: String::new(),
+            output_device_id: String::new(),
             voice_name: String::new(),
             rate: 0,
             speed: 1.0,
@@ -389,12 +393,10 @@ impl Default for VoiceSettings {
             wake_word: "hey sollstice".into(),
             wake_auto_send: false,
             vad_silence_ms: 1200,
-            vad_confidence: 0.25,
             vad_max_seconds: 15,
             gemini_model: "gemini-3.8-flash-tts".into(),
             gemini_voice: "Kore".into(),
             gemini_style: String::new(),
-            openai_api_key: String::new(),
             openai_base_url: "https://api.openai.com/v1".into(),
             openai_tts_model: "gpt-4o-mini-tts".into(),
             openai_tts_voice: "alloy".into(),
@@ -484,22 +486,69 @@ impl Settings {
 
     pub fn load(data_dir: &Path) -> Self {
         let path = Self::path(data_dir);
-        match fs::read_to_string(&path) {
-            Ok(raw) => match serde_json::from_str::<Settings>(&raw) {
-                Ok(mut settings) => {
-                    settings.sanitize();
-                    settings
-                }
-                Err(err) => {
-                    crate::logging::warn(
-                        "settings",
-                        format!("settings.json is invalid; using defaults: {err}"),
-                    );
-                    Settings::default()
-                }
-            },
-            Err(_) => Settings::default(),
+        let raw = match fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(_) => return Settings::default(),
+        };
+        let mut value: Value = match serde_json::from_str(&raw) {
+            Ok(value) => value,
+            Err(err) => {
+                crate::logging::warn(
+                    "settings",
+                    format!("settings.json is invalid; using defaults: {err}"),
+                );
+                return Settings::default();
+            }
+        };
+        // Legacy fields are stripped from memory by serde; rewrite the file so
+        // the old plaintext key field and removed settings disappear from disk
+        // even when the saved key was empty.
+        let legacy_fields = value.pointer("/voice/openai_api_key").is_some()
+            || value.pointer("/voice/vad_confidence").is_some();
+        let legacy_key = take_legacy_openai_key(&mut value);
+        let legacy_stt = value
+            .pointer("/voice/stt_provider")
+            .and_then(Value::as_str)
+            .map(|p| !["local", "openai"].contains(&p))
+            .unwrap_or(false);
+        let mut settings: Settings = match serde_json::from_value(value) {
+            Ok(settings) => settings,
+            Err(err) => {
+                crate::logging::warn(
+                    "settings",
+                    format!("settings.json could not be read; using defaults: {err}"),
+                );
+                return Settings::default();
+            }
+        };
+        settings.sanitize();
+        let mut rewrite = legacy_stt || legacy_fields;
+        if let Some(key) = legacy_key {
+            rewrite = true;
+            match crate::secrets::adopt_legacy_openai_key(&key) {
+                Ok(true) => crate::logging::info(
+                    "settings",
+                    "Moved the OpenAI-compatible speech API key from settings.json to Windows Credential Manager",
+                ),
+                Ok(false) => crate::logging::info(
+                    "settings",
+                    "Removed a legacy speech API key from settings.json; a key is already saved in Windows Credential Manager",
+                ),
+                Err(e) => crate::logging::warn(
+                    "settings",
+                    format!("Removed a legacy speech API key from settings.json but could not save it in Windows Credential Manager: {e}. Enter the key again in Voice settings."),
+                ),
+            }
         }
+        if rewrite {
+            if let Err(e) = settings.save(data_dir) {
+                crate::logging::warn(
+                    "settings",
+                    format!("Could not save the migrated settings file: {e}"),
+                );
+            }
+        }
+        settings
     }
 
     pub fn save(&self, data_dir: &Path) -> Result<(), String> {
@@ -549,18 +598,25 @@ impl Settings {
         if !["dark", "light", "system"].contains(&self.general.theme.as_str()) {
             self.general.theme = "dark".into();
         }
-        if !["local", "windows", "openai"].contains(&self.voice.stt_provider.as_str()) {
+        // Speech recognition is Local Whisper (offline default) or an
+        // OpenAI-compatible endpoint. Older builds also saved the removed
+        // Windows speech provider; migrate that value to Local Whisper.
+        if !["local", "openai"].contains(&self.voice.stt_provider.as_str()) {
             self.voice.stt_provider = "local".into();
         }
         // Endpoint IDs are opaque strings; strip control characters so they
         // stay safe for the line-based voice helper, trim and cap the length.
-        let endpoint: String = self
-            .voice
-            .input_device_id
-            .chars()
-            .filter(|c| !c.is_control())
-            .collect();
-        self.voice.input_device_id = endpoint.trim().chars().take(256).collect();
+        let clean_endpoint = |raw: &str| -> String {
+            raw.chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+                .trim()
+                .chars()
+                .take(256)
+                .collect()
+        };
+        self.voice.input_device_id = clean_endpoint(&self.voice.input_device_id);
+        self.voice.output_device_id = clean_endpoint(&self.voice.output_device_id);
         // Only the bundled local Whisper models are accepted here; the
         // OpenAI-compatible model name lives in `openai_stt_model`.
         if !["large-v3-turbo", "small"].contains(&self.voice.stt_model.as_str()) {
@@ -616,11 +672,6 @@ impl Settings {
             self.voice.wake_word = "hey sollstice".into();
         }
         self.voice.vad_silence_ms = self.voice.vad_silence_ms.clamp(300, 3000);
-        self.voice.vad_confidence = if self.voice.vad_confidence.is_finite() {
-            self.voice.vad_confidence.clamp(0.0, 0.95)
-        } else {
-            0.25
-        };
         self.voice.vad_max_seconds = self.voice.vad_max_seconds.clamp(4, 60);
         if !GEMINI_MODELS.contains(&self.voice.gemini_model.as_str()) {
             self.voice.gemini_model = "gemini-3.8-flash-tts".into();
@@ -772,12 +823,22 @@ impl Settings {
         ps.mcp_servers.truncate(20);
     }
 
-    /// A settings copy safe to export or show in shared logs: no API key.
+    /// A settings copy safe to export or show in shared logs. API keys are no
+    /// longer part of settings at all; this stays as the single redaction point
+    /// for future secret fields.
     pub fn redacted(&self) -> Settings {
-        let mut copy = self.clone();
-        copy.voice.openai_api_key = String::new();
-        copy
+        self.clone()
     }
+}
+
+/// Remove a legacy plaintext speech API key from a settings document and
+/// return it so `Settings::load` can move it to Windows Credential Manager.
+pub(crate) fn take_legacy_openai_key(value: &mut Value) -> Option<String> {
+    let voice = value.get_mut("voice")?.as_object_mut()?;
+    let key = voice.remove("openai_api_key")?;
+    key.as_str()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 #[cfg(test)]
@@ -813,10 +874,11 @@ mod tests {
                 .unwrap_or(0)
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        // Settings saved by the earlier brand: old wake word, real values.
+        // Settings saved by the earlier brand: old wake word, real values and
+        // the removed Windows speech provider value.
         let saved = serde_json::json!({
             "general": { "theme": "light", "onboarding_complete": true },
-            "voice": { "wake_word": "hey sitem", "tts_provider": "windows", "stt_model": "small" },
+            "voice": { "wake_word": "hey sitem", "tts_provider": "windows", "stt_provider": "windows", "stt_model": "small" },
             "ai": { "model": "custom-model:7b" }
         });
         std::fs::write(dir.join("settings.json"), saved.to_string()).unwrap();
@@ -826,6 +888,18 @@ mod tests {
         assert_eq!(s.ai.model, "custom-model:7b");
         assert_eq!(s.voice.stt_model, "small");
         assert_eq!(s.voice.wake_word, "hey sollstice");
+        assert_eq!(s.voice.stt_provider, "local");
+        // The migration is written back, so the settings file no longer names
+        // the removed provider.
+        let migrated = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+        assert!(
+            migrated.contains("\"stt_provider\": \"local\""),
+            "{migrated}"
+        );
+        assert!(
+            !migrated.contains("\"stt_provider\": \"windows\""),
+            "{migrated}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -845,6 +919,8 @@ mod tests {
         assert_eq!(s.voice.gemini_model, "gemini-3.8-flash-tts");
         assert_eq!(s.voice.stt_provider, "local");
         assert_eq!(s.voice.stt_model, "large-v3-turbo");
+        assert!(s.voice.input_device_id.is_empty());
+        assert!(s.voice.output_device_id.is_empty());
         // 1.2 s lets a natural pause between sentences stay in one utterance.
         assert_eq!(s.voice.vad_silence_ms, 1200);
         assert_eq!(s.overlay.position, "top-center");
@@ -1010,8 +1086,8 @@ mod tests {
         s.voice.speed = 9.0;
         s.voice.volume = 900;
         s.voice.vad_silence_ms = 50;
-        s.voice.vad_confidence = 5.0;
         s.voice.vad_max_seconds = 3;
+        s.voice.stt_provider = "windows".into();
         s.voice.gemini_model = "gemini-2.5-flash-preview-tts".into();
         s.overlay.position = "middle".into();
         s.overlay.opacity = 5;
@@ -1028,8 +1104,8 @@ mod tests {
         assert_eq!(s.voice.speed, 2.0);
         assert_eq!(s.voice.volume, 100);
         assert_eq!(s.voice.vad_silence_ms, 300);
-        assert_eq!(s.voice.vad_confidence, 0.95);
         assert_eq!(s.voice.vad_max_seconds, 4);
+        assert_eq!(s.voice.stt_provider, "local");
         assert_eq!(s.voice.gemini_model, "gemini-3.8-flash-tts");
         assert_eq!(s.overlay.position, "top-center");
         assert_eq!(s.overlay.opacity, 40);
@@ -1051,16 +1127,25 @@ mod tests {
             "{0.0.1.00000000}.{65216517-bd89-4001-a6ed-0f069f1203de}"
         );
         s.voice.input_device_id = format!("  {}  ", "x".repeat(400));
+        s.voice.output_device_id =
+            "  {0.0.0.00000000}.{39e97d61-5614-4eb1-af19-00af0dc548bd}\n\t ".into();
         s.sanitize();
         assert_eq!(s.voice.input_device_id.chars().count(), 256);
+        assert_eq!(
+            s.voice.output_device_id,
+            "{0.0.0.00000000}.{39e97d61-5614-4eb1-af19-00af0dc548bd}"
+        );
         // Old settings files without the key follow the Windows default.
         let old: Settings = serde_json::from_str("{\"voice\":{\"auto_speak\":true}}").unwrap();
         assert!(old.voice.input_device_id.is_empty());
+        assert!(old.voice.output_device_id.is_empty());
         // A saved choice survives load and sanitise.
-        let saved: Settings =
-            serde_json::from_str("{\"voice\":{\"input_device_id\":\"{0.0.1.00000000}.{abc}\"}}")
-                .unwrap();
+        let saved: Settings = serde_json::from_str(
+            "{\"voice\":{\"input_device_id\":\"{0.0.1.00000000}.{abc}\",\"output_device_id\":\"{0.0.0.00000000}.{xyz}\"}}",
+        )
+        .unwrap();
         assert_eq!(saved.voice.input_device_id, "{0.0.1.00000000}.{abc}");
+        assert_eq!(saved.voice.output_device_id, "{0.0.0.00000000}.{xyz}");
     }
 
     #[test]
@@ -1076,11 +1161,70 @@ mod tests {
     }
 
     #[test]
-    fn redacted_copy_removes_key() {
+    fn legacy_speech_key_is_removed_from_settings_documents() {
+        let mut doc = serde_json::json!({
+            "voice": { "openai_api_key": " sk-legacy ", "openai_base_url": "https://example.test/v1" }
+        });
+        assert_eq!(
+            take_legacy_openai_key(&mut doc).as_deref(),
+            Some("sk-legacy")
+        );
+        assert!(doc.pointer("/voice/openai_api_key").is_none());
+        assert_eq!(
+            doc.pointer("/voice/openai_base_url")
+                .and_then(Value::as_str),
+            Some("https://example.test/v1")
+        );
+        assert!(take_legacy_openai_key(&mut doc).is_none());
+        let mut empty = serde_json::json!({ "voice": { "openai_api_key": "   " } });
+        assert!(take_legacy_openai_key(&mut empty).is_none());
+        assert!(empty.pointer("/voice/openai_api_key").is_none());
+    }
+
+    #[test]
+    fn legacy_fields_are_removed_from_the_settings_file_on_load() {
+        let dir = std::env::temp_dir().join(format!(
+            "sollstice-settings-legacy-strip-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"voice":{"stt_provider":"windows","stt_model":"small","vad_confidence":0.4,"openai_api_key":""}}"#,
+        )
+        .unwrap();
+        let loaded = Settings::load(&dir);
+        assert_eq!(loaded.voice.stt_provider, "local");
+        let raw = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+        assert!(raw.contains("\"stt_provider\": \"local\""), "{raw}");
+        assert!(!raw.contains("api_key"), "{raw}");
+        assert!(!raw.contains("vad_confidence"), "{raw}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_settings_never_contain_an_api_key() {
+        let dir = std::env::temp_dir().join(format!(
+            "sollstice-settings-no-key-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
         let mut s = Settings::default();
-        s.voice.openai_api_key = "sk-test".into();
-        assert!(s.redacted().voice.openai_api_key.is_empty());
-        assert_eq!(s.voice.openai_api_key, "sk-test");
+        s.voice.openai_base_url = "https://example.test/v1".into();
+        s.save(&dir).unwrap();
+        let raw = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+        assert!(!raw.contains("api_key"), "{raw}");
+        let loaded = Settings::load(&dir);
+        assert_eq!(loaded.voice.openai_base_url, "https://example.test/v1");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

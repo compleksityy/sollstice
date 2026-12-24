@@ -141,6 +141,43 @@ fn engine_installed_in(data_dir: &Path, cuda: bool) -> bool {
     exe.is_file() && dll.is_file()
 }
 
+/// Synchronous readiness check (no server started): the Whisper engine, the
+/// voice activity helper and the selected model are installed and complete.
+/// Returns a short explanation when something still needs to be downloaded.
+pub fn local_readiness(data_dir: &Path, selected_model: &str) -> (bool, Option<String>) {
+    let engine = engine_installed_in(data_dir, false) || engine_installed_in(data_dir, true);
+    let vad = file_matches(&vad_path(data_dir), VAD_BYTES);
+    let spec = model_spec(selected_model);
+    let model_ready = spec
+        .map(|s| file_matches(&model_path(data_dir, s), s.bytes))
+        .unwrap_or(false);
+    if !spec.is_some() {
+        return (
+            false,
+            Some("Choose a supported local Whisper model in Voice settings.".into()),
+        );
+    }
+    if !engine {
+        return (
+            false,
+            Some("The Local Whisper engine is not installed yet. Download it in Voice settings or choose an OpenAI-compatible speech endpoint.".into()),
+        );
+    }
+    if !vad {
+        return (
+            false,
+            Some("The Local Whisper voice activity helper is not installed yet. Finish the engine download in Voice settings.".into()),
+        );
+    }
+    if !model_ready {
+        return (
+            false,
+            Some("The selected Local Whisper model is not downloaded yet. Download it in Voice settings or choose an OpenAI-compatible speech endpoint.".into()),
+        );
+    }
+    (true, None)
+}
+
 fn emit_progress(
     app: Option<&AppHandle>,
     model: &str,
@@ -1155,7 +1192,7 @@ pub fn clean_transcript(raw: &str) -> String {
 }
 
 /// Product-name correction applied to every speech transcript before the rest
-/// of the app sees it. Speech recognisers write the common word "Solstice";
+/// of the app sees it. Speech-to-text engines write the common word "Solstice";
 /// the assistant's name is "Sollstice". The rule matches the whole word in any
 /// capitalisation, keeps the surrounding punctuation and leaves an already
 /// corrected "Sollstice" untouched, so it is safe to apply more than once.

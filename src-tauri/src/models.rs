@@ -287,6 +287,25 @@ pub struct AudioInputs {
     pub detail: Option<String>,
 }
 
+/// One active Windows render endpoint (speakers or headphones) with its stable
+/// Core Audio endpoint ID, friendly name and whether Windows treats it as default.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AudioOutputDevice {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+/// Speakers and headphones available for speech output, plus the Windows default.
+/// `detail` explains why the list is empty (non-Windows platform or helper error).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioOutputs {
+    pub devices: Vec<AudioOutputDevice>,
+    pub default_id: Option<String>,
+    pub default_name: Option<String>,
+    pub detail: Option<String>,
+}
+
 /// One speech-recognition model Sollstice can run locally with whisper.cpp.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SttModelInfo {

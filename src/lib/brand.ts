@@ -1,7 +1,7 @@
 /**
  * Product-name corrections for speech transcripts.
  *
- * Speech recognisers write the common word "Solstice". The assistant's name is
+ * Speech-to-text engines write the common word "Solstice". The assistant's name is
  * "Sollstice". This rule replaces the whole word in any capitalisation and
  * keeps all punctuation. A word that is already "Sollstice" does not match, so
  * applying the rule more than once changes nothing. The Rust backend applies

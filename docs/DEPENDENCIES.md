@@ -75,7 +75,7 @@ Vendored interface code (shadcn/ui, Magic UI, Aceternity UI, React Bits) is cred
 | Component | Role | Terms |
 | --- | --- | --- |
 | [Ollama](https://ollama.com/) | Local model runtime; pulled models are downloaded and stored by Ollama. | Ollama's own licence and model licences. Each model has its own licence (for example Apache-2.0, Llama Community Licence, Gemma Terms). Check the model you download. |
-| Windows PowerShell 5.1 and System.Speech | Local speech synthesis and recognition helper script (one-shot TTS/STT and the persistent streaming recogniser). | Part of Windows. |
+| Windows PowerShell 5.1, System.Speech and Core Audio | Windows audio helper script: lists microphones and speakers, probes microphone levels, and synthesises speech with installed SAPI voices (TTS only; speech recognition uses Local Whisper or an OpenAI-compatible endpoint). | Part of Windows. |
 | [Google Gemini TTS API](https://ai.google.dev/gemini-api/docs/speech-generation) | Cloud speech output when the Gemini provider is selected: models `gemini-3.8-flash-lite-tts` and `gemini-3.8-flash-tts` over `v1beta`. Requires the user's own API key from Google AI Studio, stored in Windows Credential Manager. | Google APIs Terms of Service and the Gemini API terms of the user's Google account. |
 | Optional OpenAI-compatible speech endpoint | Cloud STT/TTS, only when configured by the user. | The endpoint provider's terms. |
 | `xcap`, Win32 APIs, WebView2 | Screen capture, desktop input, rendering. | Covered above or part of Windows. |

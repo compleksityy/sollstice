@@ -1,9 +1,9 @@
 //! Tauri commands: the complete API the UI can call.
 
 use crate::models::{
-    ActionRecord, ActionResult, AudioInputs, Conversation, DataStats, IslandMonitor, Memory,
-    Message, OllamaStatus, OverlayGeometry, ScreenAnalysis, ScreenCapture, ScreenObservation,
-    SpeechAudio, SttEngineStatus, Transcript, VoiceStatus,
+    ActionRecord, ActionResult, AudioInputs, AudioOutputs, Conversation, DataStats, IslandMonitor,
+    Memory, Message, OllamaStatus, OverlayGeometry, ScreenAnalysis, ScreenCapture,
+    ScreenObservation, SpeechAudio, SttEngineStatus, Transcript, VoiceStatus,
 };
 use crate::ollama;
 use crate::plugins;
@@ -1467,7 +1467,8 @@ pub fn set_mcp_tool_enabled(
 
 #[tauri::command]
 pub async fn get_voice_status(state: State<'_, AppState>) -> Result<VoiceStatus, String> {
-    Ok(voice::status(&state.data_dir).await)
+    let settings = state.settings();
+    Ok(voice::status(&state.data_dir, &settings).await)
 }
 
 /// Active Windows microphones with stable endpoint IDs and the current Windows
@@ -1477,27 +1478,25 @@ pub async fn list_audio_inputs(state: State<'_, AppState>) -> Result<AudioInputs
     Ok(voice::list_audio_inputs(&state.data_dir).await)
 }
 
+/// Active Windows speakers and headphones with stable endpoint IDs and the
+/// current Windows default output. Used by the Voice settings output picker.
+#[tauri::command]
+pub async fn list_audio_outputs(state: State<'_, AppState>) -> Result<AudioOutputs, String> {
+    Ok(voice::list_audio_outputs(&state.data_dir).await)
+}
+
 #[tauri::command]
 pub async fn synthesize_speech(
     state: State<'_, AppState>,
     text: String,
 ) -> Result<SpeechAudio, String> {
     let settings = state.settings();
-    voice::synthesize(&state.data_dir, &settings, &text).await
-}
-
-#[tauri::command]
-pub async fn transcribe_local(
-    state: State<'_, AppState>,
-    seconds: Option<u32>,
-) -> Result<Transcript, String> {
-    let settings = state.settings();
-    voice::transcribe_local(
-        &state.data_dir,
-        seconds.unwrap_or(6),
-        &settings.voice.input_device_id,
-    )
-    .await
+    let result = voice::synthesize(&state.data_dir, &settings, &text).await;
+    if let Err(e) = &result {
+        state.set_tts_error(Some(e.clone()));
+        crate::logging::warn("tts", format!("Speech output failed: {e}"));
+    }
+    result
 }
 
 #[tauri::command]
@@ -1665,6 +1664,42 @@ pub fn clear_gemini_api_key() -> Result<SecretStatus, String> {
     secrets::clear_gemini_key()
 }
 
+/// Save the OpenAI-compatible speech provider key in Windows Credential
+/// Manager. Only the last four characters are returned for display.
+#[tauri::command]
+pub fn set_openai_api_key(key: String) -> Result<SecretStatus, String> {
+    secrets::store_openai_key(&key)
+}
+
+#[tauri::command]
+pub fn get_openai_key_status() -> SecretStatus {
+    secrets::openai_status()
+}
+
+#[tauri::command]
+pub fn clear_openai_api_key() -> Result<SecretStatus, String> {
+    secrets::clear_openai_key()
+}
+
+/// Remember a speech playback failure from the interface so Diagnostics can
+/// show it even after the toast is gone. The message never includes a key.
+#[tauri::command]
+pub fn record_tts_error(state: State<'_, AppState>, error: String) -> Result<(), String> {
+    let cleaned: String = error.trim().chars().take(600).collect();
+    if !cleaned.is_empty() {
+        state.set_tts_error(Some(cleaned.clone()));
+        crate::logging::warn("tts", format!("Speech playback failed: {cleaned}"));
+    }
+    Ok(())
+}
+
+/// A spoken utterance played to the end: clear the remembered failure.
+#[tauri::command]
+pub fn record_tts_success(state: State<'_, AppState>) -> Result<(), String> {
+    state.set_tts_error(None);
+    Ok(())
+}
+
 /// Start a streaming Gemini TTS utterance. Audio arrives through the events
 /// `tts:begin`, `tts:chunk`, and then `tts:done`, `tts:error` or `tts:cancelled`.
 /// The key is read from Windows Credential Manager and never reaches the UI.
@@ -1693,7 +1728,7 @@ pub async fn gemini_speak(
     let key = secrets::gemini_key()?.unwrap_or_default();
     if key.trim().is_empty() {
         return Err(
-            "Add your Gemini API key in Voice settings to use Gemini text-to-speech, or switch to Local Windows voices.".into(),
+            "Add your Gemini API key in Voice settings to use Gemini text-to-speech, or switch to Local Windows voices or the OpenAI-compatible provider.".into(),
         );
     }
     let id = utterance_id
@@ -1724,42 +1759,6 @@ pub async fn gemini_speak(
 #[tauri::command]
 pub fn tts_stop(state: State<'_, AppState>) -> Result<(), String> {
     state.cancel_tts();
-    Ok(())
-}
-
-/// Start a local utterance with the warm Windows recogniser. Partial and final
-/// results arrive on the `voice:stt` event.
-#[tauri::command]
-pub async fn stt_start(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let settings = state.settings();
-    if !settings.voice.dictation_enabled {
-        return Err(
-            "Dictation is turned off. Turn it on in Voice settings to use the microphone.".into(),
-        );
-    }
-    let v = &settings.voice;
-    let started = state
-        .stt
-        .start(
-            &app,
-            &state.data_dir,
-            v.vad_max_seconds,
-            v.vad_silence_ms,
-            v.vad_confidence,
-            &v.input_device_id,
-        )
-        .await;
-    if let Err(e) = &started {
-        crate::logging::error("stt", format!("Windows speech helper did not start: {e}"));
-        let _ = state.db.log_error("stt", e);
-    }
-    started
-}
-
-/// Finish the local utterance. `cancel == Some(true)` discards it.
-#[tauri::command]
-pub async fn stt_finish(state: State<'_, AppState>, cancel: Option<bool>) -> Result<(), String> {
-    state.stt.finish(cancel.unwrap_or(false)).await;
     Ok(())
 }
 

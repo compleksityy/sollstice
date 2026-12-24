@@ -112,6 +112,7 @@ export function VoicePage() {
   const settings = useStore((s) => s.settings);
   const voiceStatus = useStore((s) => s.voiceStatus);
   const audioInputs = useStore((s) => s.audioInputs);
+  const audioOutputs = useStore((s) => s.audioOutputs);
   const voiceDraft = useStore((s) => s.voiceDraft);
   const voiceError = useStore((s) => s.voiceError);
   const isListening = useStore((s) => s.isListening);
@@ -145,6 +146,7 @@ export function VoicePage() {
   const updateSettings = useStore((s) => s.updateSettings);
   const refreshVoiceStatus = useStore((s) => s.refreshVoiceStatus);
   const refreshAudioInputs = useStore((s) => s.refreshAudioInputs);
+  const refreshAudioOutputs = useStore((s) => s.refreshAudioOutputs);
   const pushToast = useStore((s) => s.pushToast);
 
   const voice = settings?.voice;
@@ -156,11 +158,14 @@ export function VoicePage() {
   const [volume, setVolume] = useState([voice?.volume ?? 100]);
   const [speed, setSpeed] = useState([voice?.speed ?? 1]);
   const [vadSilence, setVadSilence] = useState([voice?.vad_silence_ms ?? 1200]);
-  const [vadConfidence, setVadConfidence] = useState([voice?.vad_confidence ?? 0.25]);
   const [vadMax, setVadMax] = useState([voice?.vad_max_seconds ?? 15]);
   const [testText, setTestText] = useState("Hi, I'm Sollstice. I run on your computer, and your data stays with you.");
-  const [showKey, setShowKey] = useState(false);
-  const [key, setKey] = useState(voice?.openai_api_key ?? "");
+  // OpenAI-compatible speech provider key: Windows Credential Manager only.
+  const [openaiStatus, setOpenaiStatus] = useState<SecretStatus | null>(null);
+  const [openaiKeyInput, setOpenaiKeyInput] = useState("");
+  const [showOpenaiKey, setShowOpenaiKey] = useState(false);
+  const [openaiBusy, setOpenaiBusy] = useState(false);
+  const [openaiKeyError, setOpenaiKeyError] = useState<string | null>(null);
   const [baseUrl, setBaseUrl] = useState(voice?.openai_base_url ?? "https://api.openai.com/v1");
   const [ttsModel, setTtsModel] = useState(voice?.openai_tts_model ?? "gpt-4o-mini-tts");
   const [ttsVoice, setTtsVoice] = useState(voice?.openai_tts_voice ?? "alloy");
@@ -180,8 +185,8 @@ export function VoicePage() {
   const [geminiBusy, setGeminiBusy] = useState(false);
   const [geminiKeyError, setGeminiKeyError] = useState<string | null>(null);
 
-  // Microphone picker and live input test (browser capture path: Local Whisper
-  // and cloud STT; the Windows recogniser records from the saved endpoint).
+  // Microphone picker and live input test (browser capture path used by
+  // Local Whisper, the OpenAI-compatible endpoint and wake-word listening).
   const [micTesting, setMicTesting] = useState(false);
   const [micStarting, setMicStarting] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
@@ -190,6 +195,7 @@ export function VoicePage() {
   const [micTestLabel, setMicTestLabel] = useState("");
   const [micTestFallback, setMicTestFallback] = useState(false);
   const [micRefreshing, setMicRefreshing] = useState(false);
+  const [speakerRefreshing, setSpeakerRefreshing] = useState(false);
   const micTestToken = useRef(0);
   const micStreamRef = useRef<MediaStream | null>(null);
   const micCtxRef = useRef<AudioContext | null>(null);
@@ -223,6 +229,14 @@ export function VoicePage() {
     }
   };
 
+  const loadOpenaiStatus = async () => {
+    try {
+      setOpenaiStatus(await call<SecretStatus>("get_openai_key_status"));
+    } catch (e) {
+      setOpenaiKeyError(errorMessage(e));
+    }
+  };
+
   const loadEngine = async () => {
     try {
       setEngine(await call<SttEngineStatus>("get_stt_engine_status"));
@@ -235,8 +249,11 @@ export function VoicePage() {
   useEffect(() => {
     void refreshVoiceStatus();
     void loadGeminiStatus();
+    void loadOpenaiStatus();
     void refreshAudioInputs();
-  }, [refreshVoiceStatus, refreshAudioInputs]);
+    void refreshAudioOutputs();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshVoiceStatus, refreshAudioInputs, refreshAudioOutputs]);
 
   const sttProvider = voice?.stt_provider;
   const sttModelId = voice?.stt_model;
@@ -266,9 +283,7 @@ export function VoicePage() {
     setVolume([voice.volume]);
     setSpeed([voice.speed]);
     setVadSilence([voice.vad_silence_ms]);
-    setVadConfidence([voice.vad_confidence]);
     setVadMax([voice.vad_max_seconds]);
-    setKey(voice.openai_api_key);
     setBaseUrl(voice.openai_base_url);
     setTtsModel(voice.openai_tts_model);
     setTtsVoice(voice.openai_tts_voice);
@@ -280,9 +295,7 @@ export function VoicePage() {
     voice?.volume,
     voice?.speed,
     voice?.vad_silence_ms,
-    voice?.vad_confidence,
     voice?.vad_max_seconds,
-    voice?.openai_api_key,
     voice?.openai_base_url,
     voice?.openai_tts_model,
     voice?.openai_tts_voice,
@@ -331,6 +344,16 @@ export function VoicePage() {
       await refreshAudioInputs();
     } finally {
       setMicRefreshing(false);
+    }
+  };
+
+  const refreshSpeakers = async () => {
+    if (speakerRefreshing) return;
+    setSpeakerRefreshing(true);
+    try {
+      await refreshAudioOutputs();
+    } finally {
+      setSpeakerRefreshing(false);
     }
   };
 
@@ -418,7 +441,6 @@ export function VoicePage() {
       ...settings,
       voice: {
         ...voice,
-        openai_api_key: key.trim(),
         openai_base_url: baseUrl.trim() || "https://api.openai.com/v1",
         openai_tts_model: ttsModel.trim() || "gpt-4o-mini-tts",
         openai_tts_voice: ttsVoice.trim() || "alloy",
@@ -427,6 +449,41 @@ export function VoicePage() {
     });
     setSavingProviders(false);
     if (saved) pushToast("Provider settings saved.", "success");
+  };
+
+  const saveOpenaiKey = async () => {
+    const raw = openaiKeyInput.trim();
+    if (!raw) {
+      setOpenaiKeyError("Paste the speech provider's API key first.");
+      return;
+    }
+    setOpenaiBusy(true);
+    setOpenaiKeyError(null);
+    try {
+      const status = await call<SecretStatus>("set_openai_api_key", { key: raw });
+      setOpenaiStatus(status);
+      setOpenaiKeyInput("");
+      setShowOpenaiKey(false);
+      pushToast("Speech provider API key saved in Windows Credential Manager.", "success");
+    } catch (e) {
+      setOpenaiKeyError(errorMessage(e));
+    } finally {
+      setOpenaiBusy(false);
+    }
+  };
+
+  const removeOpenaiKey = async () => {
+    setOpenaiBusy(true);
+    setOpenaiKeyError(null);
+    try {
+      const status = await call<SecretStatus>("clear_openai_api_key");
+      setOpenaiStatus(status);
+      pushToast("Speech provider API key removed from Windows Credential Manager.", "success");
+    } catch (e) {
+      setOpenaiKeyError(errorMessage(e));
+    } finally {
+      setOpenaiBusy(false);
+    }
   };
 
   const saveGeminiKey = async () => {
@@ -465,7 +522,7 @@ export function VoicePage() {
   };
 
   const isCloudStt = voice.stt_provider === "openai";
-  const isLocalWhisper = voice.stt_provider === "local";
+  const isLocalWhisper = !isCloudStt;
   const selectedEngineModel = engine?.models.find((m) => m.id === voice.stt_model);
   const engineReady = !!engine && engine.engine_installed && engine.vad_installed && !!selectedEngineModel?.installed;
   const isGemini = voice.tts_provider === "gemini";
@@ -473,12 +530,14 @@ export function VoicePage() {
   const isWindowsTts = voice.tts_provider === "windows";
   const isCloudTts = isGemini || isOpenAiTts;
   const needsProviderSave =
-    key.trim() !== voice.openai_api_key ||
     baseUrl.trim() !== voice.openai_base_url ||
     ttsModel.trim() !== voice.openai_tts_model ||
     ttsVoice.trim() !== voice.openai_tts_voice ||
     sttModel.trim() !== voice.openai_stt_model;
-  const localSttOk = isLocalWhisper ? engineReady : !!voiceStatus?.local_stt_available;
+  const cloudSttReady =
+    !!openaiStatus?.configured && !!voice.openai_base_url.trim() && !!voice.openai_stt_model.trim();
+  const sttReady = isCloudStt ? cloudSttReady : engineReady;
+  const localSttOk = !!voiceStatus?.local_stt_available || engineReady;
   const localTtsOk = !!voiceStatus?.local_tts_available;
 
   const installEngine = async () => {
@@ -519,6 +578,29 @@ export function VoicePage() {
         ? `${defaultMicName} (Windows default)`
         : "No microphone found";
 
+  const selectedSpeakerId = (voice.output_device_id ?? "").trim();
+  const selectedSpeakerDevice = audioOutputs?.devices.find((d) => d.id === selectedSpeakerId) ?? null;
+  const defaultSpeakerName = audioOutputs?.default_name ?? audioOutputs?.devices.find((d) => d.is_default)?.name ?? null;
+  const selectedSpeakerUnavailable = !!selectedSpeakerId && !!audioOutputs && !selectedSpeakerDevice;
+  const speakerSelectValue = selectedSpeakerId
+    ? selectedSpeakerDevice
+      ? selectedSpeakerId
+      : audioOutputs
+        ? "__unavailable__"
+        : "__loading__"
+    : "__default__";
+  const currentSpeakerText = !audioOutputs
+    ? "Checking speakers and headphones…"
+    : selectedSpeakerId
+      ? selectedSpeakerDevice
+        ? selectedSpeakerDevice.name
+        : defaultSpeakerName
+          ? `${defaultSpeakerName} (Windows default fallback)`
+          : "Saved output device not connected (using Windows default)"
+      : defaultSpeakerName
+        ? `${defaultSpeakerName} (Windows default)`
+        : "No output device found";
+
   const holdLabel = prettyShortcut(settings.shortcuts.hold_to_talk || "Ctrl+Alt");
   const continuousLabel = prettyShortcut(settings.shortcuts.continuous_conversation || "Ctrl+Win");
   const interruptLabel = prettyShortcut(settings.shortcuts.interrupt || "Ctrl+Alt+X");
@@ -530,12 +612,23 @@ export function VoicePage() {
   const geminiVoice = geminiVoiceKnown ? voice.gemini_voice : "Kore";
   const geminiModel = geminiModelKnown ? voice.gemini_model : GEMINI_MODELS[0].id;
 
-  const testDisabled = speaking || !testText.trim() || !voice.tts_enabled || (isGemini && !geminiConfigured);
+  const testDisabled =
+    speaking ||
+    !testText.trim() ||
+    !voice.tts_enabled ||
+    (isGemini && !geminiConfigured) ||
+    (isOpenAiTts && !openaiStatus?.configured);
   const testBlockReason = !voice.tts_enabled
     ? "Text-to-speech is off. Turn it on above to test the voice."
     : isGemini && !geminiConfigured
       ? "Add your Gemini API key above to test Gemini speech."
-      : null;
+      : isOpenAiTts && !openaiStatus?.configured
+        ? "Save the OpenAI-compatible speech provider API key above to test this voice."
+        : null;
+  const wakeReady = isCloudStt ? cloudSttReady : engineReady;
+  const wakeBlockReason = isCloudStt
+    ? "Set up the OpenAI-compatible speech endpoint first: save its API key, base URL and transcription model under Providers & speech output."
+    : "Set up Local Whisper first: download the speech engine and selected model under Providers & speech output.";
 
   const micClick = () => {
     if (isListening) {
@@ -553,7 +646,7 @@ export function VoicePage() {
       <PageHeader
         eyebrow="Voice · Speak, listen, interrupt"
         title="Voice"
-        description="Talk to Sollstice with hold-to-talk or continuous conversation, and hear replies through Gemini or local Windows voices. Dictation and text-to-speech have separate switches."
+        description="Talk to Sollstice with Local Whisper or an OpenAI-compatible speech endpoint, and hear replies through your chosen speakers or headphones. Dictation and text-to-speech have separate switches."
         actions={
           <Button type="button" variant="outline" size="sm" onClick={() => void refreshVoiceStatus()} className="h-8 gap-1.5 text-xs">
             <RefreshCw className="size-3.5" /> Refresh voices
@@ -579,8 +672,8 @@ export function VoicePage() {
                       isCloudStt ? "border-info/35 bg-info/10 text-info" : "border-border bg-background/40 text-muted-foreground",
                     )}
                   >
-                    {isCloudStt ? <Cloud className="size-3" /> : isLocalWhisper ? <AudioLines className="size-3" /> : <Mic className="size-3" />}
-                    {isCloudStt ? "OpenAI-compatible cloud" : isLocalWhisper ? "Local Whisper · offline" : "Local Windows recogniser"}
+                    {isCloudStt ? <Cloud className="size-3" /> : <AudioLines className="size-3" />}
+                    {isCloudStt ? "OpenAI-compatible cloud" : "Local Whisper · offline"}
                   </span>
                   <label className="inline-flex items-center gap-2 rounded-full border border-border bg-background/40 py-1 pl-2.5 pr-1.5">
                     <span className="font-mono text-[10px] text-muted-foreground">Dictation</span>
@@ -608,6 +701,27 @@ export function VoicePage() {
                 </p>
               )}
 
+              {voice.dictation_enabled && !sttReady && (
+                <p className="mt-3 flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/8 px-3.5 py-2.5 text-[12px] leading-relaxed text-muted-foreground" role="alert">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
+                  <span>
+                    {isCloudStt ? (
+                      <>
+                        <span className="text-foreground">Speech recognition is not set up yet.</span> Save the OpenAI-compatible speech
+                        endpoint's API key (stored in Windows Credential Manager), base URL and transcription model under{" "}
+                        <span className="text-foreground">Providers &amp; speech output</span> below, or switch to Local Whisper.
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-foreground">Local Whisper is not set up yet.</span> Download the speech engine and selected
+                        model under <span className="text-foreground">Providers &amp; speech output</span> below, or switch to an
+                        OpenAI-compatible endpoint.
+                      </>
+                    )}
+                  </span>
+                </p>
+              )}
+
               <div className="mt-4 flex flex-col items-center gap-4 sm:flex-row sm:items-start sm:gap-6">
                 <div className="relative flex size-[112px] shrink-0 items-center justify-center">
                   {isListening && (
@@ -619,14 +733,18 @@ export function VoicePage() {
                   <button
                     type="button"
                     onClick={micClick}
-                    disabled={(!isListening && (stream !== null || !voice.dictation_enabled))}
+                    disabled={(!isListening && (stream !== null || !voice.dictation_enabled || !sttReady))}
                     aria-label={isListening ? "Stop listening and keep the transcript" : "Start listening"}
                     title={
                       !voice.dictation_enabled
                         ? "Dictation is turned off"
-                        : !isListening && stream !== null
-                          ? "Wait for the current reply to finish"
-                          : undefined
+                        : !sttReady
+                          ? isCloudStt
+                            ? "Set up the OpenAI-compatible speech endpoint first"
+                            : "Download Local Whisper first"
+                          : !isListening && stream !== null
+                            ? "Wait for the current reply to finish"
+                            : undefined
                     }
                     className={cn(
                       "relative flex size-[88px] items-center justify-center rounded-full border transition-all focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:cursor-not-allowed disabled:opacity-50",
@@ -659,8 +777,8 @@ export function VoicePage() {
                   </p>
                   <p className="mt-1 text-center text-[12.5px] leading-relaxed text-muted-foreground sm:text-left">
                     {isCloudStt
-                      ? "Records up to your maximum utterance length in your browser, then sends the clip to your configured speech endpoint."
-                      : "Streams partial words while you speak and stops when you pause. The microphone stays warm between captures so the next one starts at once."}
+                      ? "Records up to your maximum utterance length from the chosen microphone, then sends the clip to your configured speech endpoint."
+                      : "Records on this PC, follows your speech with voice activity detection, and transcribes the full sentence offline with Whisper."}
                   </p>
                   <p className="mt-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 font-mono text-[10.5px] text-muted-foreground/75 sm:justify-start">
                     <span className="inline-flex items-center gap-1.5">
@@ -797,7 +915,8 @@ export function VoicePage() {
                   className="h-9 font-mono text-[12.5px]"
                 />
                 <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-                  Sollstice listens in short local passes and opens Home with whatever follows the phrase. Saved when you leave the field.
+                  Sollstice listens in short passes with your chosen microphone and opens Home with whatever follows the phrase. Saved when
+                  you leave the field.
                 </p>
               </div>
 
@@ -832,7 +951,13 @@ export function VoicePage() {
                       {wakeActive ? `Listening for “${wakeWord}”…` : voice.wake_word_enabled ? "Wake listening is off" : "Wake word is disabled"}
                     </p>
                     <p className="mt-0.5 truncate font-mono text-[10.5px] text-muted-foreground">
-                      {wakeLastHeard ? `Last heard: “${wakeLastHeard}”` : wakeActive ? "Say the phrase followed by a request." : isCloudStt ? "Uses the local Windows recogniser only." : "Tap start when you want Sollstice to listen."}
+                      {wakeLastHeard
+                        ? `Last heard: “${wakeLastHeard}”`
+                        : wakeActive
+                          ? "Say the phrase followed by a request."
+                          : isCloudStt
+                            ? "Uses the OpenAI-compatible speech endpoint and your chosen microphone."
+                            : "Uses Local Whisper and your chosen microphone."}
                     </p>
                   </div>
                   {wakeActive ? (
@@ -844,7 +969,8 @@ export function VoicePage() {
                       type="button"
                       size="sm"
                       onClick={() => void startWake()}
-                      disabled={!voice.wake_word_enabled || isListening || !voice.dictation_enabled}
+                      disabled={!voice.wake_word_enabled || isListening || !voice.dictation_enabled || !wakeReady}
+                      title={!wakeReady ? wakeBlockReason : undefined}
                       className="h-8 shrink-0 gap-1.5 bg-ember text-xs font-semibold text-[#1c1209] hover:bg-ember/90"
                     >
                       <Mic className="size-3.5" /> Start
@@ -864,9 +990,9 @@ export function VoicePage() {
 
               <p className="mt-3 flex items-start gap-2 text-[11px] leading-relaxed text-muted-foreground">
                 <Info className="mt-0.5 size-3.5 shrink-0" />
-                Wake detection checks the transcript of each recognition pass, so it is not an always-on low-power keyword chip. It needs
-                the local Windows recogniser, pauses while Sollstice replies or speaks, and accuracy depends on your microphone and installed
-                speech language. Hold-to-talk ({holdLabel}) and continuous conversation ({continuousLabel}) work from any app.
+                Wake detection checks the transcript of each listening pass, so it is not an always-on low-power keyword chip. It pauses
+                while Sollstice replies or speaks, uses the microphone selected below, and with the OpenAI-compatible endpoint each pass
+                leaves this PC. {!wakeReady && <span className="text-warning">{wakeBlockReason}</span>}
               </p>
             </section>
           </div>
@@ -901,17 +1027,27 @@ export function VoicePage() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="local">Local Whisper (offline, most accurate)</SelectItem>
-                    <SelectItem value="windows">Local Windows recogniser (offline, lightweight)</SelectItem>
                     <SelectItem value="openai">OpenAI-compatible endpoint (cloud)</SelectItem>
                   </SelectContent>
                 </Select>
                 {isCloudStt ? (
-                  <p className="mt-2 rounded-lg border border-info/25 bg-info/[0.06] px-2.5 py-2 text-[11.5px] leading-relaxed text-muted-foreground">
-                    <Cloud className="mr-1.5 inline size-3.5 text-info" />
-                    Recordings leave this PC and go to <span className="font-mono text-foreground">{baseUrl || "your endpoint"}</span>. Uses the
-                    API key and model saved below. Your browser asks for microphone permission the first time. Noise suppression and echo
-                    cancellation are requested from the microphone.
-                  </p>
+                  <div className="mt-2 space-y-2">
+                    <p className="rounded-lg border border-info/25 bg-info/[0.06] px-2.5 py-2 text-[11.5px] leading-relaxed text-muted-foreground">
+                      <Cloud className="mr-1.5 inline size-3.5 text-info" />
+                      Recordings leave this PC and go to{" "}
+                      <span className="font-mono text-foreground">{voice.openai_base_url || "your endpoint"}</span>. Uses the speech provider
+                      API key saved in Windows Credential Manager and the transcription model below. Your browser asks for microphone
+                      permission the first time.
+                    </p>
+                    {!cloudSttReady && (
+                      <p className="rounded-lg border border-warning/35 bg-warning/8 px-2.5 py-2 text-[11.5px] leading-relaxed text-muted-foreground" role="alert">
+                        <AlertTriangle className="mr-1.5 inline size-3.5 text-warning" />
+                        The OpenAI-compatible endpoint is not ready. Save its API key under{" "}
+                        <span className="text-foreground">Providers &amp; speech output → OpenAI-compatible provider</span> below, and keep the
+                        base URL and STT model filled in.
+                      </p>
+                    )}
+                  </div>
                 ) : isLocalWhisper ? (
                   <div className="mt-2 space-y-3">
                     <p className="text-[11.5px] leading-relaxed text-muted-foreground">
@@ -1023,13 +1159,7 @@ export function VoicePage() {
                       </p>
                     </div>
                   </div>
-                ) : (
-                  <p className="mt-2 text-[11.5px] leading-relaxed text-muted-foreground">
-                    {localSttOk
-                      ? "Runs offline through Windows System.Speech with a persistent recogniser: partial words appear while you speak, and the recogniser stops when you pause. Works best in quiet rooms and needs a speech language in Windows Settings."
-                      : (voiceStatus?.detail ?? "Local recognition needs Windows PowerShell 5.1 and System.Speech. Use the cloud provider on this platform, or type your message.")}
-                  </p>
-                )}
+                ) : null}
 
                 {/* Microphone picker and live input test */}
                 <div className="mt-4 rounded-xl border border-border/80 bg-background/40 p-3.5">
@@ -1115,8 +1245,8 @@ export function VoicePage() {
                     </SelectContent>
                   </Select>
                   <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-                    Saved automatically. Sollstice uses this microphone for Local Whisper, cloud speech, the Windows recogniser
-                    and wake-word listening. If it disappears, Sollstice falls back to the Windows default until it returns.
+                    Saved automatically. Sollstice uses this microphone for Local Whisper, the OpenAI-compatible endpoint, continuous
+                    conversation and wake-word listening. If it disappears, Sollstice falls back to the Windows default until it returns.
                   </p>
 
                   <div className="mt-3 border-t border-border/60 pt-3">
@@ -1180,9 +1310,9 @@ export function VoicePage() {
                       </p>
                     )}
                     <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-                      The test and the level bar use the browser capture path shared by Local Whisper and cloud speech recognition. The
-                      Windows recogniser records directly from the saved device instead. If permission is denied or no microphone is found,
-                      Sollstice shows the fix here.
+                      The test and the level bar use the same microphone picker and browser capture path as Local Whisper, the
+                      OpenAI-compatible endpoint, continuous conversation and wake-word listening. If permission is denied or no
+                      microphone is found, Sollstice shows the fix here.
                     </p>
                   </div>
                 </div>
@@ -1207,21 +1337,6 @@ export function VoicePage() {
                     </div>
                     <div>
                       <div className="mb-2 flex items-center justify-between">
-                        <label className="text-[12px] text-muted-foreground">Minimum confidence</label>
-                        <span className="font-mono text-[10.5px] text-muted-foreground">{vadConfidence[0].toFixed(2)}</span>
-                      </div>
-                      <Slider
-                        value={vadConfidence}
-                        min={0}
-                        max={0.95}
-                        step={0.05}
-                        onValueChange={setVadConfidence}
-                        onValueCommit={(v) => void patchVoice({ vad_confidence: v[0] ?? 0.25 })}
-                        aria-label="Minimum recognition confidence"
-                      />
-                    </div>
-                    <div>
-                      <div className="mb-2 flex items-center justify-between">
                         <label className="text-[12px] text-muted-foreground">Longest single utterance</label>
                         <span className="font-mono text-[10.5px] text-muted-foreground">{vadMax[0]} s</span>
                       </div>
@@ -1237,8 +1352,8 @@ export function VoicePage() {
                     </div>
                   </div>
                   <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
-                    These shape the local VAD: how long a pause ends your sentence, how confident a result must be to count as speech, and
-                    the hard stop for one utterance. Low-confidence noise is ignored. The cloud recorder uses the length limit only.
+                    These shape the local voice activity detection: how long a pause ends your sentence and the hard stop for one
+                    utterance. The OpenAI-compatible recorder uses the length limit only.
                   </p>
                 </div>
               </div>
@@ -1303,37 +1418,20 @@ export function VoicePage() {
                         <RefreshCw className="size-3.5" />
                       </Button>
                     </div>
-                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                      <div>
-                        <div className="mb-2 flex items-center justify-between">
-                          <label className="label-mono text-[10px]">Rate</label>
-                          <span className="font-mono text-[10.5px] text-muted-foreground">{rate[0] > 0 ? `+${rate[0]}` : rate[0]}</span>
-                        </div>
-                        <Slider
-                          value={rate}
-                          min={-10}
-                          max={10}
-                          step={1}
-                          onValueChange={setRate}
-                          onValueCommit={(v) => void patchVoice({ rate: v[0] ?? 0 })}
-                          aria-label="Speech rate"
-                        />
+                    <div className="mt-3">
+                      <div className="mb-2 flex items-center justify-between">
+                        <label className="label-mono text-[10px]">Rate</label>
+                        <span className="font-mono text-[10.5px] text-muted-foreground">{rate[0] > 0 ? `+${rate[0]}` : rate[0]}</span>
                       </div>
-                      <div>
-                        <div className="mb-2 flex items-center justify-between">
-                          <label className="label-mono text-[10px]">Volume</label>
-                          <span className="font-mono text-[10.5px] text-muted-foreground">{volume[0]}%</span>
-                        </div>
-                        <Slider
-                          value={volume}
-                          min={0}
-                          max={100}
-                          step={5}
-                          onValueChange={setVolume}
-                          onValueCommit={(v) => void patchVoice({ volume: v[0] ?? 100 })}
-                          aria-label="Speech volume"
-                        />
-                      </div>
+                      <Slider
+                        value={rate}
+                        min={-10}
+                        max={10}
+                        step={1}
+                        onValueChange={setRate}
+                        onValueCommit={(v) => void patchVoice({ rate: v[0] ?? 0 })}
+                        aria-label="Speech rate"
+                      />
                     </div>
                     {!localTtsOk && (
                       <p className="mt-2 text-[11.5px] leading-relaxed text-warning">
@@ -1426,27 +1524,123 @@ export function VoicePage() {
                         aria-label="Speaking speed"
                       />
                     </div>
-                    <div>
-                      <div className="mb-2 flex items-center justify-between">
-                        <label className="label-mono text-[10px]">Volume</label>
-                        <span className="font-mono text-[10.5px] text-muted-foreground">{volume[0]}%</span>
-                      </div>
-                      <Slider
-                        value={volume}
-                        min={0}
-                        max={100}
-                        step={5}
-                        onValueChange={setVolume}
-                        onValueCommit={(v) => void patchVoice({ volume: v[0] ?? 100 })}
-                        aria-label="Speech volume"
-                      />
-                    </div>
                     <p className="text-[11px] leading-relaxed text-muted-foreground sm:col-span-2">
                       Speed changes playback rate (and nudges Gemini's delivery with a pace hint when you go below 0.85× or above 1.25×).
-                      Volume applies to the audio output only; it never changes the system volume.
+                      Use the Volume control under Speakers and headphones below for every text-to-speech provider.
                     </p>
                   </div>
                 )}
+              </div>
+            </div>
+
+            {/* Speakers and headphones: shared output routing and volume for every TTS provider */}
+            <div className="mt-5 rounded-xl border border-border/80 bg-background/40 p-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Volume2 className="size-3.5 text-ember" />
+                  <h3 className="label-mono text-[10px]">Speakers and headphones (speech output)</h3>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void refreshSpeakers()}
+                  disabled={speakerRefreshing}
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  {speakerRefreshing ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+                  Refresh speakers
+                </Button>
+              </div>
+              <p className="mb-2 text-[12px] leading-relaxed text-muted-foreground" aria-live="polite">
+                Current output: <span className="font-medium text-foreground">{currentSpeakerText}</span>
+                {" · "}used by Gemini, the OpenAI-compatible provider and Local Windows voices
+              </p>
+              {audioOutputs?.detail && (
+                <p className="mb-2 flex items-start gap-1.5 rounded-lg border border-warning/30 bg-warning/8 px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground">
+                  <Info className="mt-0.5 size-3.5 shrink-0 text-warning" />
+                  <span>{audioOutputs.detail}</span>
+                </p>
+              )}
+              {audioOutputs && audioOutputs.devices.length === 0 && !audioOutputs.detail && (
+                <p className="mb-2 flex items-start gap-1.5 rounded-lg border border-warning/30 bg-warning/8 px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
+                  <span>No speakers or headphones were found. Connect an output device, then refresh the list.</span>
+                </p>
+              )}
+              {selectedSpeakerUnavailable && (
+                <p className="mb-2 flex items-start gap-1.5 rounded-lg border border-warning/35 bg-warning/8 px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
+                  <span>
+                    The saved output device is not connected. Sollstice plays speech through the Windows default output
+                    {defaultSpeakerName ? ` (${defaultSpeakerName})` : ""} and returns to the saved device when it reconnects.
+                  </span>
+                </p>
+              )}
+              <div className="grid gap-4 md:grid-cols-[1fr_260px] md:items-end">
+                <div>
+                  <label htmlFor="voice-output-device" className="label-mono mb-1.5 block text-[10px]">
+                    Output device
+                  </label>
+                  <Select
+                    value={speakerSelectValue}
+                    onValueChange={(v) => {
+                      if (v === "__loading__" || v === "__unavailable__") return;
+                      void patchVoice({ output_device_id: v === "__default__" ? "" : v });
+                    }}
+                    disabled={!audioOutputs}
+                  >
+                    <SelectTrigger id="voice-output-device" className="h-9 w-full text-[12.5px]" aria-label="Speech output device">
+                      <SelectValue placeholder="Loading speakers…" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {!audioOutputs ? (
+                        <SelectItem value="__loading__" disabled>
+                          Loading speakers…
+                        </SelectItem>
+                      ) : (
+                        <>
+                          <SelectItem value="__default__">
+                            {defaultSpeakerName ? `Windows default · ${defaultSpeakerName}` : "Windows default output"}
+                          </SelectItem>
+                          {selectedSpeakerId && !selectedSpeakerDevice && (
+                            <SelectItem value="__unavailable__" disabled>
+                              Saved output not connected — using Windows default
+                            </SelectItem>
+                          )}
+                          {audioOutputs.devices.map((d) => (
+                            <SelectItem key={d.id} value={d.id}>
+                              {d.name}
+                              {d.is_default ? " · Windows default" : ""}
+                            </SelectItem>
+                          ))}
+                        </>
+                      )}
+                    </SelectContent>
+                  </Select>
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+                    Saved automatically and applied before every spoken reply, Test voice, auto-speak utterance and continuous reply. If the
+                    chosen device disappears, Sollstice falls back to the Windows default output until it returns.
+                  </p>
+                </div>
+                <div>
+                  <div className="mb-2 flex items-center justify-between">
+                    <label className="label-mono text-[10px]">Output volume</label>
+                    <span className="font-mono text-[10.5px] text-muted-foreground">{volume[0]}%</span>
+                  </div>
+                  <Slider
+                    value={volume}
+                    min={0}
+                    max={100}
+                    step={5}
+                    onValueChange={setVolume}
+                    onValueCommit={(v) => void patchVoice({ volume: v[0] ?? 100 })}
+                    aria-label="Speech volume"
+                  />
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+                    Applies to the speech signal only; it never changes the Windows system volume.
+                  </p>
+                </div>
               </div>
             </div>
 
@@ -1551,34 +1745,79 @@ export function VoicePage() {
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <KeyRound className="size-3.5 text-ember" />
-                  <h3 className="label-mono text-[10px]">OpenAI-compatible provider (optional)</h3>
+                  <h3 className="label-mono text-[10px]">OpenAI-compatible provider (endpoint)</h3>
                 </div>
-                <span className="text-[11px] text-muted-foreground">Only used when an OpenAI-compatible provider is selected above.</span>
+                <span className="text-[11px] text-muted-foreground">Used when an OpenAI-compatible provider is selected above.</span>
               </div>
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="sm:col-span-2">
-                  <label htmlFor="voice-key" className="label-mono mb-1.5 block text-[10px]">API key</label>
-                  <div className="relative">
+              <div className="mb-4 rounded-lg border border-border/70 bg-background/50 p-3">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="voice-key" className="label-mono block text-[10px]">
+                    API key (Windows Credential Manager)
+                  </label>
+                  <span className="text-[11px] text-muted-foreground" aria-live="polite">
+                    {!openaiStatus
+                      ? "Checking saved key…"
+                      : openaiStatus.configured
+                        ? `Key saved${openaiStatus.hint ? ` · ${openaiStatus.hint}` : ""}`
+                        : "No key saved"}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <div className="relative flex-1">
                     <Input
                       id="voice-key"
-                      type={showKey ? "text" : "password"}
-                      value={key}
-                      onChange={(e) => setKey(e.target.value)}
-                      placeholder="sk-…"
+                      type={showOpenaiKey ? "text" : "password"}
+                      value={openaiKeyInput}
+                      onChange={(e) => setOpenaiKeyInput(e.target.value)}
+                      placeholder={openaiStatus?.configured ? "Paste a new key to replace the saved key" : "sk-…"}
                       autoComplete="off"
                       spellCheck={false}
                       className="h-9 pr-9 font-mono text-xs"
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void saveOpenaiKey();
+                        }
+                      }}
                     />
                     <button
                       type="button"
-                      onClick={() => setShowKey((v) => !v)}
-                      aria-label={showKey ? "Hide API key" : "Show API key"}
+                      onClick={() => setShowOpenaiKey((v) => !v)}
+                      aria-label={showOpenaiKey ? "Hide API key" : "Show API key"}
                       className="absolute right-2 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
                     >
-                      {showKey ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                      {showOpenaiKey ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
                     </button>
                   </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => void saveOpenaiKey()}
+                    disabled={openaiBusy || !openaiKeyInput.trim()}
+                    className="h-9 shrink-0 gap-1.5 text-xs"
+                  >
+                    {openaiBusy ? <Loader2 className="size-3.5 animate-spin" /> : <ShieldCheck className="size-3.5" />}
+                    {openaiStatus?.configured ? "Replace key" : "Save key"}
+                  </Button>
+                  {openaiStatus?.configured && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => void removeOpenaiKey()}
+                      disabled={openaiBusy}
+                      className="h-9 shrink-0 text-xs text-muted-foreground hover:text-destructive"
+                    >
+                      Remove key
+                    </Button>
+                  )}
                 </div>
+                {openaiKeyError && (
+                  <p className="mt-1.5 text-[11.5px] leading-relaxed text-destructive" role="alert">
+                    {openaiKeyError}
+                  </p>
+                )}
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="sm:col-span-2">
                   <label htmlFor="voice-base" className="label-mono mb-1.5 block text-[10px]">Base URL</label>
                   <Input
@@ -1628,8 +1867,9 @@ export function VoicePage() {
               </div>
               <p className="mt-3 flex items-start gap-2 text-[11px] leading-relaxed text-muted-foreground">
                 <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-success" />
-                This optional provider key is stored in Sollstice's local settings file on this PC and is never written to chats, memories,
-                action logs or exports. The Gemini key above uses Windows Credential Manager instead.
+                The API key is stored only in Windows Credential Manager, like the Gemini key above. It is never written to settings.json,
+                chats, memories, logs, action logs or exports, and only the last 4 characters are shown here. The base URL, models and voice
+                are saved in local settings.
               </p>
             </div>
 

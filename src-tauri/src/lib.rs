@@ -22,7 +22,6 @@ pub mod secrets;
 pub mod settings;
 pub mod shortcuts;
 pub mod state;
-pub mod stt;
 pub mod stt_engine;
 pub mod system;
 pub mod tools;
@@ -229,8 +228,8 @@ pub fn run() {
             commands::clear_all_data,
             commands::get_voice_status,
             commands::list_audio_inputs,
+            commands::list_audio_outputs,
             commands::synthesize_speech,
-            commands::transcribe_local,
             commands::transcribe_audio,
             commands::transcribe_whisper,
             commands::get_stt_engine_status,
@@ -238,10 +237,13 @@ pub fn run() {
             commands::set_gemini_api_key,
             commands::get_gemini_key_status,
             commands::clear_gemini_api_key,
+            commands::set_openai_api_key,
+            commands::get_openai_key_status,
+            commands::clear_openai_api_key,
             commands::gemini_speak,
             commands::tts_stop,
-            commands::stt_start,
-            commands::stt_finish,
+            commands::record_tts_error,
+            commands::record_tts_success,
             commands::get_shortcut_status,
             commands::test_shortcut,
             commands::set_shortcuts_suspended,

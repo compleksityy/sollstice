@@ -70,8 +70,8 @@ export function ActiveModelsCard({ className }: { className?: string }) {
     stt = {
       role: "Speech recognition",
       icon: Mic,
-      model: "Windows Speech recogniser",
-      where: "Local · System.Speech on this PC (offline)",
+      model: sttModelLabel(v.stt_model),
+      where: "Local · Whisper on this PC (offline)",
       local: true,
     };
   }

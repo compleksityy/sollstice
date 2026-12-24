@@ -1,11 +1,15 @@
 //! Voice input and output.
 //!
-//! Local providers use Windows `System.Speech` (SAPI) through a short embedded
-//! PowerShell helper: offline TTS to WAV and offline dictation. Optional
-//! OpenAI-compatible endpoints can be selected explicitly for TTS or STT.
+//! Speech recognition (STT) is Local Whisper (offline default via
+//! `stt_engine.rs`) or an OpenAI-compatible endpoint. It never uses Windows
+//! speech recognition. Speech output (TTS) is Gemini, an OpenAI-compatible
+//! endpoint, or local Windows voices through a short PowerShell helper
+//! (`System.Speech.Synthesis`). The optional OpenAI-compatible API key lives
+//! in Windows Credential Manager (`secrets.rs`), never in settings.
 
 use crate::models::{
-    AudioInputDevice, AudioInputs, SpeechAudio, Transcript, VoiceInfo, VoiceStatus,
+    AudioInputDevice, AudioInputs, AudioOutputDevice, AudioOutputs, SpeechAudio, Transcript,
+    VoiceInfo, VoiceStatus,
 };
 use crate::settings::Settings;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -103,29 +107,15 @@ async fn run_script(
     _args: &[String],
     _timeout_secs: u64,
 ) -> Result<String, String> {
-    Err("Local speech through Windows System.Speech is available on Windows only. Select an OpenAI-compatible provider in Voice settings to use cloud speech on this platform.".into())
+    Err("Local Windows voices are available on Windows only. Select the OpenAI-compatible text-to-speech provider in Voice settings to use cloud speech on this platform.".into())
 }
 
 fn arg(flag: &str, value: impl Into<String>) -> Vec<String> {
     vec![flag.to_string(), value.into()]
 }
 
-/// Endpoint IDs come from settings or the voice helper. Strip control
-/// characters so they can never break the line-based helper protocol, then
-/// trim and cap the length.
-pub(crate) fn clean_device_id(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| !c.is_control())
-        .collect::<String>()
-        .trim()
-        .chars()
-        .take(256)
-        .collect()
-}
-
 pub async fn list_voices(data_dir: &Path) -> Vec<VoiceInfo> {
-    let mut args = arg("-Mode", "voices");
-    args.extend(arg("-Culture", ""));
+    let args = arg("-Mode", "voices");
     let Ok(stdout) = run_script(data_dir, &args, 25).await else {
         return Vec::new();
     };
@@ -246,21 +236,113 @@ pub async fn list_audio_inputs(data_dir: &Path) -> AudioInputs {
     }
 }
 
-pub async fn status(data_dir: &Path) -> VoiceStatus {
+fn audio_outputs_unavailable(detail: impl Into<String>) -> AudioOutputs {
+    AudioOutputs {
+        devices: Vec::new(),
+        default_id: None,
+        default_name: None,
+        detail: Some(detail.into()),
+    }
+}
+
+fn parse_audio_outputs(stdout: &str) -> Result<AudioOutputs, String> {
+    let json = parse_json_line(stdout)?;
+    if json.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+        return Err(json
+            .get("error")
+            .and_then(|e| e.as_str())
+            .unwrap_or("Windows did not list any speakers or headphones.")
+            .to_string());
+    }
+    let mut devices = Vec::new();
+    if let Some(entries) = json.get("devices").and_then(|d| d.as_array()) {
+        for entry in entries {
+            let id = entry
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let name = entry
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if id.is_empty() || name.is_empty() {
+                continue;
+            }
+            devices.push(AudioOutputDevice {
+                id,
+                name,
+                is_default: entry
+                    .get("is_default")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+            });
+        }
+    }
+    let default_id = json
+        .get("default_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| devices.iter().find(|d| d.is_default).map(|d| d.id.clone()));
+    if let Some(id) = &default_id {
+        for device in devices.iter_mut() {
+            device.is_default = &device.id == id;
+        }
+    }
+    let default_name = default_id
+        .as_ref()
+        .and_then(|id| devices.iter().find(|d| &d.id == id).map(|d| d.name.clone()));
+    Ok(AudioOutputs {
+        devices,
+        default_id,
+        default_name,
+        detail: None,
+    })
+}
+
+/// List active Windows render endpoints (speakers and headphones) with stable
+/// endpoint IDs, friendly names and the current Windows default output.
+pub async fn list_audio_outputs(data_dir: &Path) -> AudioOutputs {
+    if !cfg!(windows) {
+        return audio_outputs_unavailable(
+            "Output device selection is available on Windows only. The browser plays audio through the system default output.",
+        );
+    }
+    let args = arg("-Mode", "outputs");
+    let stdout = match run_script(data_dir, &args, 25).await {
+        Ok(s) => s,
+        Err(e) => return audio_outputs_unavailable(e),
+    };
+    match parse_audio_outputs(&stdout) {
+        Ok(outputs) => outputs,
+        Err(e) => audio_outputs_unavailable(e),
+    }
+}
+
+/// Voice capabilities for the settings screen. `local_tts_available` reports
+/// the Windows SAPI voices (TTS only); `local_stt_available` reports whether
+/// the Local Whisper engine, VAD helper and selected model are fully installed.
+pub async fn status(data_dir: &Path, settings: &Settings) -> VoiceStatus {
     let voices = if cfg!(windows) {
         list_voices(data_dir).await
     } else {
         Vec::new()
     };
+    let (whisper_ready, _) =
+        crate::stt_engine::local_readiness(data_dir, &settings.voice.stt_model);
     VoiceStatus {
         platform: std::env::consts::OS.to_string(),
         local_tts_available: cfg!(windows),
-        local_stt_available: cfg!(windows),
+        local_stt_available: whisper_ready,
         voices,
         detail: if cfg!(windows) {
             None
         } else {
-            Some("Local Windows speech is available on Windows only. Cloud voice providers work on any platform once configured.".into())
+            Some("Local Windows voices and Local Whisper are available on Windows only. Cloud voice providers work on any platform once configured.".into())
         },
     }
 }
@@ -355,16 +437,21 @@ pub async fn synthesize(
     }
 }
 
+fn openai_key_or_error(key: Option<String>) -> Result<String, String> {
+    match key {
+        Some(k) if !k.trim().is_empty() => Ok(k),
+        _ => Err("Add an API key for the OpenAI-compatible speech provider in Voice settings, or choose a local provider.".into()),
+    }
+}
+
 async fn synthesize_openai(settings: &Settings, text: &str) -> Result<SpeechAudio, String> {
     let v = &settings.voice;
-    if v.openai_api_key.trim().is_empty() {
-        return Err("Add an API key in Voice settings to use the OpenAI-compatible speech provider, or switch to Local Windows speech.".into());
-    }
+    let key = openai_key_or_error(crate::secrets::openai_key()?)?;
     let url = format!("{}/audio/speech", v.openai_base_url.trim_end_matches('/'));
     let http = crate::ollama::build_http_client();
     let resp = http
         .post(&url)
-        .bearer_auth(v.openai_api_key.trim())
+        .bearer_auth(key.trim())
         .timeout(Duration::from_secs(90))
         .json(&serde_json::json!({
             "model": v.openai_tts_model,
@@ -412,56 +499,6 @@ async fn synthesize_openai(settings: &Settings, text: &str) -> Result<SpeechAudi
         mime,
         provider: "openai".into(),
     })
-}
-
-fn transcription_args(seconds: u32, device_id: &str) -> Vec<String> {
-    let mut args = arg("-Mode", "stt");
-    args.extend(arg("-Seconds", seconds.clamp(2, 30).to_string()));
-    let device = clean_device_id(device_id);
-    if !device.is_empty() {
-        args.extend(arg("-DeviceId", device));
-    }
-    args
-}
-
-/// One-shot local Windows recognition. `device_id` is the saved microphone
-/// endpoint; empty follows the Windows default and a missing device falls back
-/// to the default in the helper.
-pub async fn transcribe_local(
-    data_dir: &Path,
-    seconds: u32,
-    device_id: &str,
-) -> Result<Transcript, String> {
-    if !cfg!(windows) {
-        return Err("Local speech recognition is available on Windows only. Choose the OpenAI-compatible STT provider in Voice settings to use another provider.".into());
-    }
-    let seconds = seconds.clamp(2, 30);
-    let args = transcription_args(seconds, device_id);
-    let stdout = run_script(data_dir, &args, (seconds as u64) + 25).await?;
-    let json = parse_json_line(&stdout)?;
-    let ok = json.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
-    let text = crate::stt_engine::correct_brand_words(
-        json.get("text")
-            .and_then(|t| t.as_str())
-            .unwrap_or("")
-            .trim(),
-    );
-    if ok && !text.is_empty() {
-        Ok(Transcript {
-            text,
-            provider: "windows".into(),
-            confidence: json
-                .get("confidence")
-                .and_then(|c| c.as_f64())
-                .map(|c| c as f32),
-        })
-    } else {
-        let error = json
-            .get("error")
-            .and_then(|e| e.as_str())
-            .unwrap_or("No speech was recognised. Check your microphone and try again.");
-        Err(error.to_string())
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -706,7 +743,7 @@ fn gemini_key_or_error(key: Option<String>) -> Result<String, String> {
     match key {
         Some(k) if !k.trim().is_empty() => Ok(k),
         _ => Err(
-            "Add your Gemini API key in Voice settings to use Gemini text-to-speech, or switch to Local Windows voices.".into(),
+            "Add your Gemini API key in Voice settings to use Gemini text-to-speech, or switch to Local Windows voices or the OpenAI-compatible provider.".into(),
         ),
     }
 }
@@ -1076,9 +1113,7 @@ pub async fn transcribe_cloud(
     mime: &str,
 ) -> Result<Transcript, String> {
     let v = &settings.voice;
-    if v.openai_api_key.trim().is_empty() {
-        return Err("Add an API key in Voice settings to use the OpenAI-compatible speech recognition provider, or switch to Local Windows speech.".into());
-    }
+    let key = openai_key_or_error(crate::secrets::openai_key()?)?;
     let bytes = STANDARD
         .decode(audio_base64)
         .map_err(|_| "The recorded audio could not be decoded.".to_string())?;
@@ -1112,7 +1147,7 @@ pub async fn transcribe_cloud(
     let http = crate::ollama::build_http_client();
     let resp = http
         .post(&url)
-        .bearer_auth(v.openai_api_key.trim())
+        .bearer_auth(key.trim())
         .timeout(Duration::from_secs(120))
         .multipart(form)
         .send()
@@ -1176,25 +1211,6 @@ mod tests {
     }
 
     #[test]
-    fn transcription_args_include_selected_microphone() {
-        let plain = transcription_args(6, "");
-        assert_eq!(plain, vec!["-Mode", "stt", "-Seconds", "6"]);
-        let blank = transcription_args(6, "  \n\t");
-        assert_eq!(blank, plain);
-        let endpoint = "{0.0.1.00000000}.{20e2d554-4a70-4a4b-b626-59ef463d884a}";
-        let chosen = transcription_args(2, &format!(" {endpoint}\r\n"));
-        assert_eq!(
-            chosen,
-            vec!["-Mode", "stt", "-Seconds", "2", "-DeviceId", endpoint]
-        );
-        // Out-of-range seconds are clamped before they reach the helper.
-        assert_eq!(
-            transcription_args(99, "{dev}"),
-            vec!["-Mode", "stt", "-Seconds", "30", "-DeviceId", "{dev}"]
-        );
-    }
-
-    #[test]
     fn audio_inputs_payload_maps_devices_and_default() {
         let payload = r#"{
             "ok": true,
@@ -1241,6 +1257,38 @@ mod tests {
     }
 
     #[test]
+    fn audio_outputs_payload_maps_devices_and_default() {
+        let payload = r#"{
+            "ok": true,
+            "default_id": "{0.0.0.00000000}.{default}",
+            "devices": [
+                { "id": "{0.0.0.00000000}.{default}", "name": "Headphones (USB Mic)", "is_default": true },
+                { "id": "{0.0.0.00000000}.{chosen}", "name": "FxSound Speakers (FxSound Audio Enhancer)", "is_default": false },
+                { "id": "", "name": "Broken entry", "is_default": false }
+            ]
+        }"#;
+        let outputs = parse_audio_outputs(payload).unwrap();
+        assert_eq!(outputs.devices.len(), 2);
+        assert_eq!(outputs.devices[0].name, "Headphones (USB Mic)");
+        assert!(outputs.devices[0].is_default);
+        assert!(!outputs.devices[1].is_default);
+        assert_eq!(
+            outputs.default_id.as_deref(),
+            Some("{0.0.0.00000000}.{default}")
+        );
+        assert_eq!(
+            outputs.default_name.as_deref(),
+            Some("Headphones (USB Mic)")
+        );
+        let err =
+            parse_audio_outputs(r#"{ "ok": false, "error": "No audio service" }"#).unwrap_err();
+        assert!(err.contains("No audio service"));
+        let empty = audio_outputs_unavailable("test detail");
+        assert!(empty.devices.is_empty());
+        assert_eq!(empty.detail.as_deref(), Some("test detail"));
+    }
+
+    #[test]
     fn mime_extensions_are_sensible() {
         assert_eq!(extension_for_mime("audio/webm;codecs=opus"), "webm");
         assert_eq!(extension_for_mime("audio/wav"), "wav");
@@ -1249,16 +1297,16 @@ mod tests {
 
     #[test]
     fn cloud_provider_requires_key() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let mut s = Settings::default();
-        s.voice.tts_provider = "openai".into();
-        let err = rt
-            .block_on(synthesize(Path::new("."), &s, "hello"))
-            .unwrap_err();
+        // Speech provider keys live in Windows Credential Manager, so a real
+        // key on the test machine must never make this unit test call a live
+        // API. Check the missing-key helpers directly instead.
+        let err = openai_key_or_error(None).unwrap_err();
         assert!(err.contains("API key"));
-        // The Gemini key lives in Windows Credential Manager, so a real key on
-        // the test machine must never make this unit test call the live API.
-        // Check the missing-key path directly instead.
+        assert!(openai_key_or_error(Some("   ".into())).is_err());
+        assert_eq!(
+            openai_key_or_error(Some("sk-test".into())).unwrap(),
+            "sk-test"
+        );
         let err = gemini_key_or_error(None).unwrap_err();
         assert!(
             err.to_lowercase().contains("gemini") && err.to_lowercase().contains("api key"),

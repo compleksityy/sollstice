@@ -3,12 +3,13 @@ import { call, emitEvent, errorMessage, isTauri, on } from "@/lib/api";
 import { correctBrandWords } from "@/lib/brand";
 import { plainTextForSpeech } from "@/lib/format";
 import { logEvent } from "@/lib/log";
-import { openMicrophone, WhisperCapture } from "@/lib/speech";
+import { findBrowserOutputId, openMicrophone, WhisperCapture } from "@/lib/speech";
 import type {
   ActionRecord,
   ActionResult,
   AppInfo,
   AudioInputs,
+  AudioOutputs,
   ApprovalRequest,
   ApprovalResolvedEvent,
   ChatNotice,
@@ -43,8 +44,8 @@ import type {
   SendChatResponse,
   Settings,
   SpeechAudio,
+  SttEngineStatus,
   StreamState,
-  SttEvent,
   TaskPlanView,
   TaskUpdateEvent,
   ThinkingEvent,
@@ -94,16 +95,22 @@ function rememberFinishedRun(runId: string) {
   }
 }
 
-// Capture bookkeeping. `captureKind` tells the event handlers whether the
-// active capture belongs to the warm local recogniser or the cloud recorder.
-let captureKind: "local" | "cloud" | "whisper" | null = null;
+// Capture bookkeeping. `captureKind` tells whether the active capture is the
+// Local Whisper recorder or the OpenAI-compatible cloud recorder.
+let captureKind: "cloud" | "whisper" | null = null;
 let cloudCancelled = false;
-// Last chosen-mic fallback that showed a toast, so repeated captures stay quiet.
+// Last chosen-mic / chosen-output fallback that showed a toast, so repeated
+// captures and utterances stay quiet.
 let lastMicFallbackKey = "";
+let lastOutputFallbackKey = "";
 let deviceChangeBound = false;
-let sttStarting = false;
-let pendingFinish: "end" | "cancel" | null = null;
 let holdEnded = false;
+// Wake-word listening captures pass by pass. These handles let Stop cancel
+// the current pass immediately (Whisper VAD or cloud MediaRecorder).
+let wakeCapture: WhisperCapture | null = null;
+let wakeRecorder: MediaRecorder | null = null;
+let wakeCloudStream: MediaStream | null = null;
+let wakeAbort: (() => void) | null = null;
 // Local Whisper capture (provider "local"): microphone audio, VAD, complete WAV.
 let whisperCapture: WhisperCapture | null = null;
 let whisperPendingFinish: "end" | "cancel" | null = null;
@@ -178,7 +185,10 @@ function stopGeminiNodes() {
   geminiUtteranceId = null;
   geminiDone = false;
   geminiGotAudio = false;
-  if (geminiCtx && geminiCtx.state === "running") void geminiCtx.suspend().catch(() => {});
+  geminiNextTime = 0;
+  // Keep the shared AudioContext alive. Suspending it here raced with the
+  // resume for the next utterance and could leave playback silent; output
+  // routing (setSinkId) and volume are applied before every utterance instead.
 }
 
 function applyTheme(theme: Settings["general"]["theme"]) {
@@ -293,6 +303,7 @@ export interface AppStore {
 
   voiceStatus: VoiceStatus | null;
   audioInputs: AudioInputs | null;
+  audioOutputs: AudioOutputs | null;
   voiceDraft: string;
   voiceError: string | null;
   isListening: boolean;
@@ -338,6 +349,7 @@ export interface AppStore {
   refreshActions: () => Promise<void>;
   refreshVoiceStatus: () => Promise<void>;
   refreshAudioInputs: () => Promise<void>;
+  refreshAudioOutputs: () => Promise<void>;
   updateSettings: (next: Settings) => Promise<Settings | null>;
 
   // ---- chat ----
@@ -931,7 +943,9 @@ export const useStore = create<AppStore>((set, get) => {
     if (outcome === "error" && message) {
       logEvent("warn", "tts", `Speech failed (${kind})`, message);
       toast(message, "error");
+      void call("record_tts_error", { error: message }).catch(() => {});
     }
+    if (outcome === "ended") void call("record_tts_success").catch(() => {});
     if (outcome === "interrupted") {
       logEvent("info", "tts", "Speech interrupted before it finished");
     }
@@ -950,10 +964,102 @@ export const useStore = create<AppStore>((set, get) => {
         if (!Ctor) return null;
         geminiCtx = new Ctor();
       }
-      if (geminiCtx.state === "suspended") void geminiCtx.resume().catch(() => {});
       return geminiCtx;
     } catch {
       return null;
+    }
+  };
+
+  type SinkAudioContext = AudioContext & {
+    setSinkId?: (deviceId: string) => Promise<void>;
+    sinkId?: string;
+  };
+  type SinkMediaElement = HTMLAudioElement & {
+    setSinkId?: (deviceId: string) => Promise<void>;
+    sinkId?: string;
+  };
+  type SpeechSink = { endpointId: string; deviceName: string; sinkId: string };
+
+  const noteOutputFallback = (endpointId: string, deviceName: string, detail?: string) => {
+    const key = `${endpointId}|${deviceName}`;
+    logEvent(
+      "warn",
+      "tts",
+      "Selected output device unavailable; using the Windows default output",
+      detail || deviceName || endpointId,
+    );
+    if (lastOutputFallbackKey === key) return;
+    lastOutputFallbackKey = key;
+    toast(
+      "The selected output device is not available. Sollstice is playing speech through the Windows default output instead.",
+      "info",
+    );
+  };
+
+  /// Match the saved Windows render endpoint to the browser's audio output.
+  /// An empty result means the Windows default output. A missing or unopenable
+  /// saved device falls back to the default without clearing the preference.
+  const resolveSpeechSink = async (): Promise<SpeechSink> => {
+    const s = get();
+    const endpointId = (s.settings?.voice.output_device_id ?? "").trim();
+    if (!endpointId) return { endpointId: "", deviceName: "", sinkId: "" };
+    let outputs = s.audioOutputs;
+    let device = outputs?.devices.find((d) => d.id === endpointId);
+    if (!device) {
+      await refreshAudioOutputs();
+      outputs = get().audioOutputs;
+      device = outputs?.devices.find((d) => d.id === endpointId);
+    }
+    if (!device) {
+      noteOutputFallback(endpointId, "");
+      return { endpointId, deviceName: "", sinkId: "" };
+    }
+    let browserId = await findBrowserOutputId(device.name);
+    if (!browserId) {
+      await refreshAudioOutputs();
+      browserId = await findBrowserOutputId(device.name);
+    }
+    if (!browserId) {
+      noteOutputFallback(endpointId, device.name);
+      return { endpointId, deviceName: device.name, sinkId: "" };
+    }
+    return { endpointId, deviceName: device.name, sinkId: browserId };
+  };
+
+  const prepareGeminiOutput = async (sink: SpeechSink): Promise<void> => {
+    const ctx = ensureGeminiContext() as SinkAudioContext | null;
+    if (!ctx) throw new Error("Audio playback is not available in this window.");
+    if (ctx.state !== "running") {
+      try {
+        await ctx.resume();
+      } catch {
+        /* reported below */
+      }
+    }
+    if (ctx.state !== "running") {
+      throw new Error(
+        "Speech playback could not start because the browser blocked audio or no output device is available. Click the Sollstice window, check the selected output device, and try again.",
+      );
+    }
+    if (typeof ctx.setSinkId === "function") {
+      if ((ctx.sinkId ?? "") !== sink.sinkId) {
+        try {
+          await ctx.setSinkId(sink.sinkId);
+        } catch (e) {
+          if (sink.sinkId) {
+            noteOutputFallback(sink.endpointId, sink.deviceName, errorMessage(e));
+            try {
+              await ctx.setSinkId("");
+            } catch (e2) {
+              throw new Error(`Sollstice could not start audio playback: ${errorMessage(e2)}`);
+            }
+          } else {
+            throw new Error(`Sollstice could not start audio playback: ${errorMessage(e)}`);
+          }
+        }
+      }
+    } else if (sink.sinkId) {
+      noteOutputFallback(sink.endpointId, sink.deviceName, "this browser cannot choose an output device");
     }
   };
 
@@ -964,6 +1070,7 @@ export const useStore = create<AppStore>((set, get) => {
       completeSpeech(speechRequestId, "error", "Audio playback is not available in this window.", "initialisation");
       return;
     }
+    if (ctx.state === "suspended") void ctx.resume().catch(() => {});
     const voice = get().settings?.voice;
     geminiSampleRate = p.sample_rate > 0 ? p.sample_rate : 24000;
     geminiPlaybackRate = Math.max(0.5, Math.min(2, voice?.speed ?? 1));
@@ -974,15 +1081,18 @@ export const useStore = create<AppStore>((set, get) => {
     geminiDone = false;
     geminiGotAudio = false;
     geminiSources = [];
-    // If audio never starts (for example a suspended AudioContext), give up
-    // after a few seconds instead of leaving the speaking state on forever.
+    // If audio never starts (for example a suspended AudioContext), report a
+    // clear failure instead of leaving the speaking state on forever.
     armTtsWatchdog(speechRequestId, 8000);
   };
 
   const handleTtsChunk = (p: TtsChunkEvent) => {
     if (p.id !== geminiUtteranceId) return;
     const ctx = ensureGeminiContext();
-    if (!ctx) return;
+    if (!ctx) {
+      completeSpeech(speechRequestId, "error", "Audio playback is not available in this window.", "initialisation");
+      return;
+    }
     if (!geminiGain) {
       handleTtsBegin({ id: p.id, provider: "gemini", sample_rate: geminiSampleRate, mime: "audio/l16", model: "" });
       if (!geminiGain) return;
@@ -990,7 +1100,13 @@ export const useStore = create<AppStore>((set, get) => {
     let samples: Float32Array<ArrayBuffer>;
     try {
       samples = pcmBase64ToFloat32(p.pcm);
-    } catch {
+    } catch (e) {
+      completeSpeech(
+        speechRequestId,
+        "error",
+        `Gemini returned audio that could not be decoded: ${errorMessage(e)}`,
+        "decoding",
+      );
       return;
     }
     if (samples.length === 0) return;
@@ -1029,12 +1145,14 @@ export const useStore = create<AppStore>((set, get) => {
     }
     const ctx = geminiCtx;
     if (!ctx || ctx.state !== "running") {
-      // The output device did not start: do not wait for an `onended` that
-      // will never arrive. End the utterance shortly and let continuous mode go on.
-      const requestId = speechRequestId;
-      window.setTimeout(() => {
-        if (requestId === speechRequestId && get().speaking) completeSpeech(requestId, "ended");
-      }, 700);
+      // The audio output did not run. Report the failure instead of ending
+      // silently and claiming that playback finished.
+      completeSpeech(
+        speechRequestId,
+        "error",
+        "Speech playback stopped because the audio output is unavailable or was blocked. Check the selected output device and volume, then try again.",
+        "device",
+      );
       return;
     }
     armTtsWatchdog(speechRequestId, (geminiNextTime - ctx.currentTime) * 1000 + 2500);
@@ -1071,7 +1189,29 @@ export const useStore = create<AppStore>((set, get) => {
       speakingMessageId: messageId ?? null,
     });
 
+    // Route every provider to the chosen Windows output device before the
+    // first sample is made. A missing device falls back to the Windows default
+    // with a visible notice; a real playback failure is shown in the UI and
+    // recorded for Diagnostics.
+    let sink: SpeechSink;
+    try {
+      sink = await resolveSpeechSink();
+    } catch (e) {
+      if (requestId === speechRequestId) {
+        completeSpeech(requestId, "error", `Sollstice could not prepare audio output: ${errorMessage(e)}`, "device");
+      }
+      return;
+    }
+    if (requestId !== speechRequestId) return;
+
     if (voice.tts_provider === "gemini") {
+      try {
+        await prepareGeminiOutput(sink);
+      } catch (e) {
+        if (requestId === speechRequestId) completeSpeech(requestId, "error", errorMessage(e), "device");
+        return;
+      }
+      if (requestId !== speechRequestId) return;
       const id = `utt-${requestId}-${Date.now()}`;
       geminiUtteranceId = id;
       try {
@@ -1128,6 +1268,30 @@ export const useStore = create<AppStore>((set, get) => {
     };
     audio = el;
     try {
+      const sinkEl = el as SinkMediaElement;
+      if (typeof sinkEl.setSinkId === "function") {
+        if ((sinkEl.sinkId ?? "") !== sink.sinkId) {
+          try {
+            await sinkEl.setSinkId(sink.sinkId);
+          } catch (e) {
+            if (sink.sinkId) {
+              noteOutputFallback(sink.endpointId, sink.deviceName, errorMessage(e));
+              try {
+                await sinkEl.setSinkId("");
+              } catch (e2) {
+                finish("error", `Sollstice could not play speech on the output device: ${errorMessage(e2)}`, "device");
+                return;
+              }
+            } else {
+              finish("error", `Sollstice could not play speech on the output device: ${errorMessage(e)}`, "device");
+              return;
+            }
+          }
+        }
+      } else if (sink.sinkId) {
+        noteOutputFallback(sink.endpointId, sink.deviceName, "this browser cannot choose an output device");
+      }
+      if (settled || requestId !== speechRequestId) return;
       await el.play();
       if (settled || requestId !== speechRequestId) return;
       set({ speechState: "playing" });
@@ -1280,15 +1444,6 @@ export const useStore = create<AppStore>((set, get) => {
       else whisperPendingFinish = "end";
       return;
     }
-    if (captureKind === "local") {
-      holdEnded = true;
-      set({ finalizing: true });
-      if (sttStarting) {
-        pendingFinish = "end";
-      } else {
-        void call("stt_finish", { cancel: false }).catch(() => {});
-      }
-    }
   };
 
   const cancelCapture = () => {
@@ -1312,9 +1467,6 @@ export const useStore = create<AppStore>((set, get) => {
       } else {
         whisperPendingFinish = "cancel";
       }
-    } else if (captureKind === "local") {
-      if (sttStarting) pendingFinish = "cancel";
-      else void call("stt_finish", { cancel: true }).catch(() => {});
     }
     captureKind = null;
     holdEnded = false;
@@ -1496,7 +1648,7 @@ export const useStore = create<AppStore>((set, get) => {
     cloudCancelled = false;
     try {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-        throw new Error("Microphone recording is not available in this window. Switch to Local Windows speech or type your message.");
+        throw new Error("Microphone recording is not available in this window. Switch to Local Whisper or type your message.");
       }
       let selection = microphoneSelection(get().settings?.voice, get().audioInputs);
       if (selection.deviceId && !selection.deviceName) {
@@ -1608,6 +1760,47 @@ export const useStore = create<AppStore>((set, get) => {
       toast(msg, "error");
       return;
     }
+    const stopWithError = (msg: string) => {
+      set({ voiceError: msg, continuous: mode === "continuous" ? false : get().continuous });
+      toast(msg, "error");
+    };
+    if (voice.stt_provider === "openai") {
+      // Clear setup prompt when the endpoint is not ready: no recording starts.
+      const base = voice.openai_base_url.trim();
+      const model = voice.openai_stt_model.trim();
+      let keyConfigured = false;
+      try {
+        keyConfigured = (await call<{ configured: boolean }>("get_openai_key_status")).configured;
+      } catch {
+        /* reported as not ready below */
+      }
+      if (!keyConfigured || !base || !model) {
+        stopWithError(
+          "The OpenAI-compatible speech endpoint is not set up yet. Open Voice settings → Speech to text and save its API key, base URL and model, or switch to Local Whisper.",
+        );
+        return;
+      }
+    } else {
+      // Local Whisper must be installed before recording; otherwise no capture starts.
+      let engine: SttEngineStatus | null = null;
+      try {
+        engine = await call<SttEngineStatus>("get_stt_engine_status");
+      } catch {
+        /* reported as not ready below */
+      }
+      const ready =
+        !!engine &&
+        engine.engine_installed &&
+        engine.vad_installed &&
+        !!engine.models.find((m) => m.id === voice.stt_model)?.installed;
+      if (!ready) {
+        stopWithError(
+          "Local Whisper is not set up yet. Open Voice settings → Speech to text and download the engine and model, or choose an OpenAI-compatible endpoint.",
+        );
+        return;
+      }
+    }
+    if (get().isListening || captureKind) return;
     if (state.wakeActive) get().stopWake();
     set({
       voiceError: null,
@@ -1621,45 +1814,7 @@ export const useStore = create<AppStore>((set, get) => {
       await recordCloud(mode);
       return;
     }
-    if (voice.stt_provider !== "windows") {
-      await recordWhisper(mode);
-      return;
-    }
-    captureKind = "local";
-    sttStarting = true;
-    pendingFinish = null;
-    try {
-      await call("stt_start");
-      sttStarting = false;
-      const finish = pendingFinish;
-      pendingFinish = null;
-      const now = get();
-      if (finish === "cancel" || !now.isListening || now.listeningMode !== mode) {
-        void call("stt_finish", { cancel: true }).catch(() => {});
-        return;
-      }
-      if (finish === "end") {
-        holdEnded = true;
-        set({ finalizing: true });
-        void call("stt_finish", { cancel: false }).catch(() => {});
-      }
-    } catch (e) {
-      sttStarting = false;
-      pendingFinish = null;
-      captureKind = null;
-      const msg = errorMessage(e);
-      if (get().listeningMode === mode) {
-        set({
-          isListening: false,
-          listeningMode: null,
-          sttPartial: "",
-          finalizing: false,
-          voiceError: msg,
-          continuous: mode === "continuous" ? false : get().continuous,
-        });
-      }
-      toast(msg, "error");
-    }
+    await recordWhisper(mode);
   };
 
   const startListening = async (mode: ListeningMode) => {
@@ -1670,76 +1825,6 @@ export const useStore = create<AppStore>((set, get) => {
   /// was said (button and toggle captures submit; hold submits).
   const stopListening = () => {
     if (get().isListening) finishListening();
-  };
-
-  const handleSttEvent = (p: SttEvent) => {
-    const st = get();
-    if (p.type === "ready") return;
-    if (p.type === "partial") {
-      if (st.isListening && captureKind === "local") set({ sttPartial: correctBrandWords(p.text ?? "").trim() });
-      return;
-    }
-    if (p.type === "final") {
-      if (!st.isListening || captureKind !== "local" || !st.listeningMode) return;
-      finalizeTranscript(p.text ?? "", st.listeningMode);
-      return;
-    }
-    if (p.type === "empty") {
-      if (!st.isListening || captureKind !== "local" || !st.listeningMode) return;
-      const mode = st.listeningMode;
-      const err = p.error ?? "No speech was recognised.";
-      const benign = /no speech|not recognised|too short|before the time limit/i.test(err) || p.lowConfidence === true;
-      captureKind = null;
-      holdEnded = false;
-      if (mode === "continuous" && st.continuous) {
-        set({ isListening: false, listeningMode: null, sttPartial: "", finalizing: false });
-        if (benign) {
-          scheduleContinuousListen(420);
-        } else {
-          set({ continuous: false, voiceError: err });
-          toast(err, "error");
-        }
-        return;
-      }
-      const friendly = benign
-        ? mode === "hold" || mode === "toggle"
-          ? "No speech was recognised. Speak while Sollstice is listening, then pause or release."
-          : "No speech was recognised. Check your microphone and try again."
-        : err;
-      set({ isListening: false, listeningMode: null, sttPartial: "", finalizing: false, voiceError: friendly });
-      if (!benign) toast(err, "error");
-      else if (mode === "hold" || mode === "toggle") toast(friendly, "info");
-      return;
-    }
-    if (p.type === "error") {
-      if (captureKind !== "local") return;
-      captureKind = null;
-      holdEnded = false;
-      const mode = st.listeningMode;
-      const msg = p.error ?? "The speech recogniser failed.";
-      set({
-        isListening: false,
-        listeningMode: null,
-        sttPartial: "",
-        finalizing: false,
-        voiceError: msg,
-        continuous: mode === "continuous" ? false : get().continuous,
-      });
-      toast(msg, "error");
-      return;
-    }
-    if (p.type === "idle") {
-      // The helper goes idle after final/empty/error or a cancel. If it arrives
-      // while a local capture is still pending, settle it so the UI never sticks.
-      const now = get();
-      if (now.isListening && captureKind === "local" && now.listeningMode) {
-        const mode = now.listeningMode;
-        captureKind = null;
-        holdEnded = false;
-        set({ isListening: false, listeningMode: null, sttPartial: "", finalizing: false });
-        if (mode === "continuous" && now.continuous) scheduleContinuousListen(420);
-      }
-    }
   };
 
   // ---- global voice actions (shortcuts, island controls) ----
@@ -1851,6 +1936,142 @@ export const useStore = create<AppStore>((set, get) => {
     }
   };
 
+  /// One wake-word listening pass with the chosen microphone. Local Whisper
+  /// records until the speaker pauses (VAD) and transcribes offline; the
+  /// OpenAI-compatible endpoint sends a short 4-second clip. Both use the
+  /// saved input device and fall back to the Windows default microphone.
+  const wakeListenOnce = async (generation: number): Promise<string> => {
+    const state = get();
+    const voice = state.settings?.voice;
+    if (!voice) return "";
+    let selection = microphoneSelection(voice, state.audioInputs);
+    if (selection.deviceId && !selection.deviceName) {
+      await refreshAudioInputs();
+      selection = microphoneSelection(get().settings?.voice, get().audioInputs);
+    }
+    if (voice.stt_provider === "openai") {
+      const opened = await openMicrophone(
+        { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        selection,
+      );
+      if (generation !== wakeGeneration || !get().wakeActive) {
+        opened.stream.getTracks().forEach((t) => t.stop());
+        return "";
+      }
+      if (selection.deviceId && !opened.matchedSelected) noteMicrophoneFallback(selection);
+      const stream = opened.stream;
+      wakeCloudStream = stream;
+      let timer: number | null = null;
+      try {
+        const mime = MediaRecorder.isTypeSupported("audio/webm")
+          ? "audio/webm"
+          : MediaRecorder.isTypeSupported("audio/mp4")
+            ? "audio/mp4"
+            : "";
+        const chunks: Blob[] = [];
+        const blob = await new Promise<Blob>((resolve, reject) => {
+          let rec: MediaRecorder;
+          try {
+            rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+          } catch (e) {
+            reject(new Error(errorMessage(e)));
+            return;
+          }
+          wakeRecorder = rec;
+          rec.ondataavailable = (event) => {
+            if (event.data.size > 0) chunks.push(event.data);
+          };
+          rec.onerror = () => reject(new Error("The microphone recording failed."));
+          rec.onstop = () => resolve(new Blob(chunks, { type: (rec.mimeType || "audio/webm").split(";")[0] }));
+          wakeAbort = () => {
+            try {
+              if (rec.state !== "inactive") rec.stop();
+              else resolve(new Blob([], { type: "audio/webm" }));
+            } catch {
+              resolve(new Blob([], { type: "audio/webm" }));
+            }
+          };
+          rec.start();
+          timer = window.setTimeout(() => {
+            if (rec.state !== "inactive") rec.stop();
+          }, 4000);
+        });
+        wakeRecorder = null;
+        if (generation !== wakeGeneration || !get().wakeActive) return "";
+        if (blob.size < 600) return "";
+        const base64 = await blobToBase64(blob);
+        if (generation !== wakeGeneration || !get().wakeActive) return "";
+        const tr = await call<Transcript>("transcribe_audio", {
+          audioBase64: base64,
+          mime: blob.type || "audio/webm",
+        });
+        return (tr.text ?? "").trim();
+      } finally {
+        if (timer !== null) window.clearTimeout(timer);
+        wakeRecorder = null;
+        wakeAbort = null;
+        try {
+          stream.getTracks().forEach((t) => t.stop());
+        } catch {
+          /* ignore */
+        }
+        if (wakeCloudStream === stream) wakeCloudStream = null;
+      }
+    }
+
+    return await new Promise<string>((resolve, reject) => {
+      let settled = false;
+      let capture: WhisperCapture | null = null;
+      const settle = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        wakeCapture = null;
+        wakeAbort = null;
+        fn();
+      };
+      wakeAbort = () => settle(() => resolve(""));
+      void WhisperCapture.start(
+        {
+          mode: "continuous",
+          silenceMs: Math.min(1100, Math.max(450, voice.vad_silence_ms ?? 800)),
+          maxSeconds: Math.min(7, Math.max(3, voice.vad_max_seconds ?? 5)),
+          transcribePartial: async () => "",
+          inputDeviceId: selection.deviceId,
+          inputDeviceName: selection.deviceName,
+        },
+        {
+          onPartial: () => {},
+          onFinal: (wav) => {
+            void (async () => {
+              try {
+                const tr = await call<Transcript>("transcribe_whisper", { audioBase64: wav, partial: false });
+                settle(() => resolve((tr.text ?? "").trim()));
+              } catch (e) {
+                settle(() => reject(new Error(errorMessage(e))));
+              }
+            })();
+          },
+          onNoSpeech: () => settle(() => resolve("")),
+          onError: (message) => settle(() => reject(new Error(message))),
+          onDeviceFallback: () => noteMicrophoneFallback(selection),
+        },
+      )
+        .then((started) => {
+          capture = started;
+          if (settled || generation !== wakeGeneration || !get().wakeActive) {
+            started.cancel();
+            settle(() => resolve(""));
+            return;
+          }
+          wakeCapture = started;
+        })
+        .catch((e) => settle(() => reject(new Error(errorMessage(e)))));
+      // Keeps the closure reference for TypeScript and allows Stop to cancel
+      // the active pass immediately.
+      void capture;
+    });
+  };
+
   const runWakeLoop = async (generation: number, wakeWord: string) => {
     const wakeNorm = wakeWord.toLowerCase().replace(/[.,!?;:]/g, " ").replace(/\s+/g, " ").trim();
     while (generation === wakeGeneration && get().wakeActive) {
@@ -1861,8 +2082,7 @@ export const useStore = create<AppStore>((set, get) => {
       }
       let text = "";
       try {
-        const tr = await call<Transcript>("transcribe_local", { seconds: 4 });
-        text = correctBrandWords(tr.text).trim();
+        text = correctBrandWords(await wakeListenOnce(generation)).trim();
       } catch (e) {
         const msg = errorMessage(e);
         if (!/no speech/i.test(msg)) {
@@ -1884,29 +2104,84 @@ export const useStore = create<AppStore>((set, get) => {
           await sleep(400);
         }
       }
-      await sleep(100);
+      await sleep(120);
     }
   };
 
   const startWake = async () => {
     const state = get();
     if (state.wakeActive || !state.settings) return;
-    if (state.settings.voice.stt_provider !== "windows") {
-      toast("Wake-word listening uses the local Windows recogniser. Set Speech recognition to Local Windows in Voice settings first.", "error");
-      return;
+    const voice = state.settings.voice;
+    const stopWithError = (msg: string) => {
+      set({ voiceError: msg });
+      toast(msg, "error");
+    };
+    if (voice.stt_provider === "openai") {
+      const base = voice.openai_base_url.trim();
+      const model = voice.openai_stt_model.trim();
+      let keyConfigured = false;
+      try {
+        keyConfigured = (await call<{ configured: boolean }>("get_openai_key_status")).configured;
+      } catch {
+        /* reported below */
+      }
+      if (!keyConfigured || !base || !model) {
+        stopWithError(
+          "Wake-word listening needs the OpenAI-compatible speech endpoint. Open Voice settings → Speech to text and save its API key, base URL and model, or switch to Local Whisper.",
+        );
+        return;
+      }
+    } else {
+      let engine: SttEngineStatus | null = null;
+      try {
+        engine = await call<SttEngineStatus>("get_stt_engine_status");
+      } catch {
+        /* reported below */
+      }
+      const ready =
+        !!engine &&
+        engine.engine_installed &&
+        engine.vad_installed &&
+        !!engine.models.find((m) => m.id === voice.stt_model)?.installed;
+      if (!ready) {
+        stopWithError(
+          "Wake-word listening needs Local Whisper. Open Voice settings → Speech to text and download the engine and model, or choose an OpenAI-compatible endpoint.",
+        );
+        return;
+      }
     }
-    if (state.isListening) {
-      toast("Wait for the current voice capture to finish.", "info");
-      return;
-    }
+    if (get().wakeActive || get().isListening) return;
     wakeGeneration += 1;
     const generation = wakeGeneration;
     set({ wakeActive: true, wakeLastHeard: "", wakeTrigger: null, voiceError: null });
-    void runWakeLoop(generation, state.settings.voice.wake_word || "hey sollstice");
+    void runWakeLoop(generation, get().settings?.voice.wake_word || "hey sollstice");
   };
 
   const stopWake = () => {
     wakeGeneration += 1;
+    const abort = wakeAbort;
+    wakeAbort = null;
+    if (wakeCapture) {
+      wakeCapture.cancel();
+      wakeCapture = null;
+    }
+    if (wakeRecorder) {
+      try {
+        if (wakeRecorder.state !== "inactive") wakeRecorder.stop();
+      } catch {
+        /* ignore */
+      }
+      wakeRecorder = null;
+    }
+    if (wakeCloudStream) {
+      try {
+        wakeCloudStream.getTracks().forEach((t) => t.stop());
+      } catch {
+        /* ignore */
+      }
+      wakeCloudStream = null;
+    }
+    abort?.();
     set({ wakeActive: false });
   };
 
@@ -1940,7 +2215,6 @@ export const useStore = create<AppStore>((set, get) => {
     await on<ActionRecord>("computer:action", (record) => {
       set((state) => ({ actions: [record, ...state.actions.filter((a) => a.id !== record.id)].slice(0, 80) }));
     });
-    await on<SttEvent>("voice:stt", handleSttEvent);
     await on<TtsBeginEvent>("tts:begin", handleTtsBegin);
     await on<TtsChunkEvent>("tts:chunk", handleTtsChunk);
     await on<TtsDoneEvent>("tts:done", handleTtsDone);
@@ -2064,6 +2338,22 @@ export const useStore = create<AppStore>((set, get) => {
     }
   };
 
+  const refreshAudioOutputs = async (): Promise<void> => {
+    try {
+      const audioOutputs = await call<AudioOutputs>("list_audio_outputs");
+      set({ audioOutputs });
+    } catch (e) {
+      set({
+        audioOutputs: {
+          devices: [],
+          default_id: null,
+          default_name: null,
+          detail: errorMessage(e),
+        },
+      });
+    }
+  };
+
   const refreshOllama = async (url?: string) => {
     set({ loadingOllama: true });
     try {
@@ -2154,6 +2444,7 @@ export const useStore = create<AppStore>((set, get) => {
 
     voiceStatus: null,
     audioInputs: null,
+    audioOutputs: null,
     voiceDraft: "",
     voiceError: null,
     isListening: false,
@@ -2192,6 +2483,7 @@ export const useStore = create<AppStore>((set, get) => {
           deviceChangeBound = true;
           navigator.mediaDevices.addEventListener("devicechange", () => {
             void refreshAudioInputs();
+            void refreshAudioOutputs();
           });
         }
         const [settings, appInfo, stats] = await Promise.all([
@@ -2208,6 +2500,7 @@ export const useStore = create<AppStore>((set, get) => {
           refreshMemories(),
           refreshVoiceStatus(),
           refreshAudioInputs(),
+          refreshAudioOutputs(),
           refreshOllama(),
         ]);
         // Sidebar: collapse by default on narrow windows so the chat has room.
@@ -2240,6 +2533,7 @@ export const useStore = create<AppStore>((set, get) => {
     refreshActions,
     refreshVoiceStatus,
     refreshAudioInputs,
+    refreshAudioOutputs,
 
     updateSettings: async (next) => {
       try {
