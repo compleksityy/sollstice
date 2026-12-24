@@ -1263,7 +1263,7 @@ mod tests {
             "default_id": "{0.0.0.00000000}.{default}",
             "devices": [
                 { "id": "{0.0.0.00000000}.{default}", "name": "Headphones (USB Mic)", "is_default": true },
-                { "id": "{0.0.0.00000000}.{chosen}", "name": "FxSound Speakers (FxSound Audio Enhancer)", "is_default": false },
+                { "id": "{0.0.0.00000000}.{chosen}", "name": "Speakers (USB Audio Device)", "is_default": false },
                 { "id": "", "name": "Broken entry", "is_default": false }
             ]
         }"#;

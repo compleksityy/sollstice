@@ -77,12 +77,9 @@ pnpm-debug.log*
 tmp/
 .cache/
 
-# Mobile app — in development, not published in this repository yet.
-# The iPhone app source, Xcode project, build script and iOS CI workflow are
-# kept in the local working copy and are excluded until they are ready.
-/mobile/
+# Mobile app — source and CI workflow are published; build output and
+# signing artefacts stay ignored.
 /mobile/build/
-.github/workflows/ios-ipa.yml
 *.ipa
 DerivedData/
 xcuserdata/

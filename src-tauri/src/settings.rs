@@ -1120,20 +1120,20 @@ mod tests {
         let mut s = Settings::default();
         assert!(s.voice.input_device_id.is_empty());
         s.voice.input_device_id =
-            "  {0.0.1.00000000}.{65216517-bd89-4001-a6ed-0f069f1203de}\n\t ".into();
+            "  {0.0.1.00000000}.{11111111-1111-4111-8111-111111111111}\n\t ".into();
         s.sanitize();
         assert_eq!(
             s.voice.input_device_id,
-            "{0.0.1.00000000}.{65216517-bd89-4001-a6ed-0f069f1203de}"
+            "{0.0.1.00000000}.{11111111-1111-4111-8111-111111111111}"
         );
         s.voice.input_device_id = format!("  {}  ", "x".repeat(400));
         s.voice.output_device_id =
-            "  {0.0.0.00000000}.{39e97d61-5614-4eb1-af19-00af0dc548bd}\n\t ".into();
+            "  {0.0.0.00000000}.{22222222-2222-4222-8222-222222222222}\n\t ".into();
         s.sanitize();
         assert_eq!(s.voice.input_device_id.chars().count(), 256);
         assert_eq!(
             s.voice.output_device_id,
-            "{0.0.0.00000000}.{39e97d61-5614-4eb1-af19-00af0dc548bd}"
+            "{0.0.0.00000000}.{22222222-2222-4222-8222-222222222222}"
         );
         // Old settings files without the key follow the Windows default.
         let old: Settings = serde_json::from_str("{\"voice\":{\"auto_speak\":true}}").unwrap();

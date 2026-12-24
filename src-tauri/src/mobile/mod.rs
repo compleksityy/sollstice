@@ -120,7 +120,7 @@ pub struct MobileStatus {
     pub bind_mode: String,
     pub bind_addr_setting: String,
     pub port: u16,
-    /// Actual listening address, for example `100.64.0.12:48321`.
+    /// Actual listening address, for example `100.64.0.10:48321`.
     pub address: Option<String>,
     pub last_error: Option<String>,
     pub started_at: Option<String>,
@@ -1335,17 +1335,17 @@ mod tests {
 
     #[test]
     fn pairing_qr_contains_the_expected_uri() {
-        let info = new_pairing_info("100.64.0.12", 48321, "Dane-PC").unwrap();
+        let info = new_pairing_info("100.64.0.10", 48321, "Test-PC").unwrap();
         assert_eq!(
             info.uri,
             format!(
-                "sollstice://pair?host=100.64.0.12&port=48321&code={}&v=1",
+                "sollstice://pair?host=100.64.0.10&port=48321&code={}&v=1",
                 info.code
             )
         );
         assert!(info.qr_svg.contains("<svg"));
         assert_eq!(info.expires_in_secs, PAIRING_TTL_SECS);
-        assert_eq!(info.server_name, "Dane-PC");
+        assert_eq!(info.server_name, "Test-PC");
     }
 
     #[test]
@@ -1364,8 +1364,8 @@ mod tests {
         };
         assert_eq!(rt.pair_device(wrong, "iPhone", "ios").unwrap_err().0, 401);
 
-        let paired = rt.pair_device(&code, "  Dane's iPhone  ", "ios").unwrap();
-        assert_eq!(paired.device_name, "Dane's iPhone");
+        let paired = rt.pair_device(&code, "  Test iPhone  ", "ios").unwrap();
+        assert_eq!(paired.device_name, "Test iPhone");
         assert_eq!(paired.desktop_name, computer_name());
         assert!(rt.pair_device(&code, "Second", "ios").is_err());
         assert!(rt.pair_device(&code, "Third", "ios").is_err());
@@ -1452,8 +1452,8 @@ mod tests {
     #[test]
     fn only_private_addresses_are_allowed_for_custom_binding() {
         for good in [
-            "100.64.0.12",
-            "100.100.10.2",
+            "100.64.0.10",
+            "100.64.0.20",
             "192.168.0.20",
             "10.1.2.3",
             "172.20.0.5",
@@ -1484,7 +1484,7 @@ mod tests {
     #[test]
     fn device_names_and_platforms_are_cleaned() {
         assert_eq!(clean_device_name("   "), "iPhone");
-        assert_eq!(clean_device_name("Dane's iPhone\n"), "Dane's iPhone");
+        assert_eq!(clean_device_name("Test iPhone\n"), "Test iPhone");
         assert_eq!(clean_device_name(&"x".repeat(100)).chars().count(), 60);
         assert_eq!(clean_platform("iOS 18"), "ios18");
         assert_eq!(clean_platform(""), "ios");

@@ -1,0 +1,136 @@
+name: iOS IPA
+
+# Builds Sollstice Mobile on a macOS runner and uploads the .ipa.
+# Pushes that change mobile/ or this workflow run an UNSIGNED proof build.
+# Manual runs use Apple signing secrets when present (signed, installable
+# .ipa); without them they produce an UNSIGNED .ipa for inspection only.
+#
+# Required repository secrets for signed builds:
+#   APPLE_TEAM_ID           10-character Apple Developer team ID
+#   ASC_API_KEY_ID          App Store Connect API key ID
+#   ASC_API_KEY_ISSUER_ID   App Store Connect API issuer ID
+#   ASC_API_KEY_BASE64      base64 of the AuthKey_XXXX.p8 private key
+#
+# The team, API key and registered devices must already be set up in
+# Apple Developer / App Store Connect. For ad-hoc builds, register the test
+# iPhone UDID in the developer portal first.
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "mobile/**"
+      - ".github/workflows/ios-ipa.yml"
+  workflow_dispatch:
+    inputs:
+      export_method:
+        description: "Xcode export method (signed builds)"
+        type: choice
+        default: development
+        options:
+          - development
+          - ad-hoc
+          - app-store-connect
+          - release-testing
+      regenerate_project:
+        description: "Regenerate Sollstice.xcodeproj from project.yml with XcodeGen"
+        type: boolean
+        default: false
+      unsigned:
+        description: "Force an unsigned build (not installable)"
+        type: boolean
+        default: false
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+      ASC_API_KEY_ISSUER_ID: ${{ secrets.ASC_API_KEY_ISSUER_ID }}
+      ASC_API_KEY_BASE64: ${{ secrets.ASC_API_KEY_BASE64 }}
+      EXPORT_METHOD: ${{ inputs.export_method || 'development' }}
+      FORCE_UNSIGNED: ${{ github.event_name == 'push' || inputs.unsigned }}
+      REGENERATE: ${{ inputs.regenerate_project || false }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
+
+      - name: Install XcodeGen (optional project regeneration)
+        if: ${{ inputs.regenerate_project }}
+        run: brew install xcodegen
+
+      - name: Regenerate Xcode project
+        if: ${{ inputs.regenerate_project }}
+        run: (cd mobile/ios && xcodegen generate --spec project.yml)
+
+      - name: Detect signing credentials
+        id: signing
+        run: |
+          if [ "$FORCE_UNSIGNED" = "true" ]; then
+            echo "signed=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -n "$APPLE_TEAM_ID" ] && [ -n "$ASC_API_KEY_ID" ] && [ -n "$ASC_API_KEY_ISSUER_ID" ] && [ -n "$ASC_API_KEY_BASE64" ]; then
+            echo "signed=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=0" >> "$GITHUB_OUTPUT"
+            echo "::warning::Apple signing secrets are not configured. This run produces an UNSIGNED .ipa that cannot be installed on an iPhone."
+          fi
+
+      - name: Prepare App Store Connect API key
+        if: ${{ steps.signing.outputs.signed == '1' }}
+        run: |
+          python3 - <<'PY'
+          import base64, os, pathlib
+          raw = os.environ["ASC_API_KEY_BASE64"]
+          path = pathlib.Path(os.environ["RUNNER_TEMP"]) / f"AuthKey_{os.environ['ASC_API_KEY_ID']}.p8"
+          path.write_bytes(base64.b64decode(raw))
+          path.chmod(0o600)
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              env.write(f"ASC_API_KEY_PATH={path}\n")
+          PY
+
+      - name: Build signed IPA
+        if: ${{ steps.signing.outputs.signed == '1' }}
+        run: |
+          bash mobile/scripts/build_ipa.sh \
+            --team "$APPLE_TEAM_ID" \
+            --method "$EXPORT_METHOD" \
+            --clean
+
+      - name: Build unsigned IPA (not installable)
+        if: ${{ steps.signing.outputs.signed != '1' }}
+        run: |
+          bash mobile/scripts/build_ipa.sh --unsigned --clean
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sollstice-Mobile-IPA
+          path: |
+            mobile/build/*.ipa
+            mobile/build/*.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Summary
+        run: |
+          {
+            echo "### Sollstice Mobile build"
+            if [ "${{ steps.signing.outputs.signed }}" = "1" ]; then
+              echo "- Signed build (method: \`$EXPORT_METHOD\`, team: \`$APPLE_TEAM_ID\`)."
+            else
+              echo "- **Unsigned build.** It cannot be installed on an iPhone until it is signed with an Apple Developer certificate and provisioning profile."
+            fi
+            ls -lh mobile/build/*.ipa || true
+            cat mobile/build/*.sha256 || true
+          } >> "$GITHUB_STEP_SUMMARY"
